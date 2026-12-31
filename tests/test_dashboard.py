@@ -145,6 +145,10 @@ async def test_dashboard_chart_assets_and_price_series():
             }
         ]
     )
+    state.set_pnl_history(
+        [{"closed_at": "2026-12-31T12:00:20+00:00", "pnl_sol": 0.002}],
+        closed_count=1,
+    )
     app = create_app(state)
     server = TestServer(app)
     client = TestClient(server)
@@ -153,6 +157,7 @@ async def test_dashboard_chart_assets_and_price_series():
         index = await client.get("/")
         html = await index.text()
         assert "P&amp;L acumulado" in html
+        assert "historial completo" in html.lower() or "historial guardado" in html.lower()
         assert "lightweight-charts" in html
         vendor = await client.get("/static/vendor/lightweight-charts.standalone.production.js")
         assert vendor.status == 200
@@ -163,6 +168,8 @@ async def test_dashboard_chart_assets_and_price_series():
         payload = await snapshot.json()
         assert payload["charts"]["pnl"]
         assert payload["charts"]["pnl"][-1]["value"] == 0.003
+        assert payload["history_scope"]["totals_cover"] == "all_stored_history_current_mode"
+        assert payload["totals"]["closed_trades"] == 1
         price = payload["charts"]["prices"]["pos-1"]
         assert price["symbol"] == "CAT"
         assert price["line"]

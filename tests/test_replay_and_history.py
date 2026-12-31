@@ -43,9 +43,9 @@ def test_history_records_decision_and_pnl(tmp_path: Path):
     history = TradeHistory(str(tmp_path / "trades.sqlite"))
     token = make_token()
     history.record_decision("bot-1", Decision("skip", "filtro", token), dry_run=True)
-    rows = history.recent_decisions()
+    rows = history.recent_decisions(dry_run=True)
     assert rows[0]["action"] == "skip"
-    assert history.realized_pnl_sol("bot-1") == 0.0
+    assert history.realized_pnl_sol("bot-1", dry_run=True) == 0.0
     history.close()
 
 

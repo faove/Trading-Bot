@@ -39,7 +39,7 @@ La clave se lee **únicamente** de la variable de entorno `SOLANA_PRIVATE_KEY`. 
 2. Aplica filtros configurables: market cap / liquidez virtual mínima, lista de creadores bloqueados, palabras clave de nombre o símbolo, modo mayhem, compra inicial del creador.
 3. Compra un importe pequeño de SOL por token, con tope de posiciones abiertas y de exposición total.
 4. Vende solo por take-profit %, stop-loss % o tiempo máximo de tenencia.
-5. Registra cada decisión y guarda el historial con P&amp;L en SQLite (`data/trades.sqlite`).
+5. Registra cada decisión y guarda el historial con P&amp;L en SQLite. Por defecto usa un archivo por modo (`data/trades.dry_run.sqlite` / `data/trades.live.sqlite`); si ya existe un `data/trades.sqlite` compartido, se reutiliza y cada lectura se filtra por `dry_run` para no mezclar simulación y real.
 
 La arquitectura permite añadir más estrategias en `pumpfun_bot/strategies/` y más bots en el panel.
 
@@ -108,8 +108,8 @@ El panel:
 - lista los bots (hoy uno; el diseño admite varios)
 - enseña el feed de tokens detectados y la decisión de compra u omisión
 - muestra posiciones abiertas con P&amp;L actual en SOL y el equivalente en USDT
-- muestra el historial cerrado y el P&amp;L total en SOL + USDT
-- grafica el **P&amp;L acumulado** (SOL o USDT) y el **precio** de la posición seleccionada, con líneas de entrada, take-profit y stop-loss
+- muestra el historial cerrado y el P&amp;L total en SOL + USDT (totales = todo el historial guardado del modo actual)
+- grafica el **P&amp;L acumulado** del historial completo del modo (SOL o USDT) y el **precio** de la posición seleccionada, con líneas de entrada, take-profit y stop-loss
 - si el precio no se puede obtener, sigue mostrando SOL y marca USDT como no disponible
 - se actualiza solo cada 1,5 segundos
 

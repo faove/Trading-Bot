@@ -17,7 +17,7 @@ from pumpfun_bot.dashboard_state import DashboardState
 from pumpfun_bot.execution.dry_run import DryRunExecutor
 from pumpfun_bot.execution.live import LiveExecutor
 from pumpfun_bot.exits import evaluate_exit, pnl_pct
-from pumpfun_bot.history import TradeHistory
+from pumpfun_bot.history import TradeHistory, resolve_sqlite_path
 from pumpfun_bot.models import ClosedTrade, Fill, NewToken, Position, iso_now
 from pumpfun_bot.pricing import CurvePricer
 from pumpfun_bot.risk import current_exposure_sol
@@ -46,7 +46,13 @@ class TradingEngine:
     ) -> None:
         self.config = config
         self.state = state or DashboardState()
-        self.history = history or TradeHistory(config.history.sqlite_path)
+        if history is None:
+            history_path = resolve_sqlite_path(config.history.sqlite_path, config.dry_run)
+            self.history = TradeHistory(str(history_path))
+            self._owns_history = True
+        else:
+            self.history = history
+            self._owns_history = False
         self.strategy = build_strategy(config.bot.strategy)
         self.positions: dict[str, Position] = {}
         self._stop = asyncio.Event()
@@ -58,7 +64,6 @@ class TradingEngine:
         self.sol_price_feed = sol_price_feed
         self._owns_sol_price_feed = sol_price_feed is None
         self.dashboard: DashboardServer | None = None
-        self._owns_history = history is None
         self.started_at = iso_now()
 
     def request_stop(self) -> None:
@@ -314,6 +319,7 @@ class TradingEngine:
         self.history.record_fill(self.config.bot.id, position.position_id, fill)
         self.history.record_closed_trade(trade)
         self.state.add_trade(trade)
+        self.state.append_pnl_point(trade.closed_at, trade.pnl_sol)
         self.positions.pop(position.position_id, None)
         if fill.dry_run:
             logger.info(
@@ -390,12 +396,21 @@ class TradingEngine:
         )
 
     def _restore_positions(self) -> None:
-        restored = self.history.load_open_positions(self.config.bot.id)
+        mode = self.config.dry_run
+        restored = self.history.load_open_positions(self.config.bot.id, dry_run=mode)
         for position in restored:
+            # Never manage positions from the opposite trading mode.
+            if bool(position.dry_run) != bool(mode):
+                continue
             self.positions[position.position_id] = position
-        trades = self.history.recent_closed_trades()
+        trades = self.history.recent_closed_trades(dry_run=mode, bot_id=self.config.bot.id)
         self.state.load_trades(trades)
-        for row in reversed(self.history.recent_decisions()):
+        pnl_history = self.history.closed_pnl_series(self.config.bot.id, dry_run=mode)
+        closed_count = self.history.closed_trade_count(self.config.bot.id, dry_run=mode)
+        self.state.set_pnl_history(pnl_history, closed_count=closed_count)
+        for row in reversed(
+            self.history.recent_decisions(dry_run=mode, bot_id=self.config.bot.id)
+        ):
             from pumpfun_bot.models import FeedItem
 
             self.state.add_feed(
@@ -439,9 +454,20 @@ class TradingEngine:
         )
 
     def _refresh_dashboard(self) -> None:
-        open_positions = list(self.positions.values())
-        realized = self.history.realized_pnl_sol(self.config.bot.id)
+        open_positions = [
+            position
+            for position in self.positions.values()
+            if bool(position.dry_run) == bool(self.config.dry_run)
+        ]
+        realized = self.history.realized_pnl_sol(
+            self.config.bot.id,
+            dry_run=self.config.dry_run,
+        )
         unrealized = sum(position.unrealized_pnl_sol for position in open_positions)
+        closed_count = self.history.closed_trade_count(
+            self.config.bot.id,
+            dry_run=self.config.dry_run,
+        )
         self.state.set_positions(open_positions)
         self.state.update_bot(
             self.config.bot.id,
@@ -452,6 +478,7 @@ class TradingEngine:
             realized_pnl_sol=realized,
             unrealized_pnl_sol=unrealized,
             total_pnl_sol=realized + unrealized,
+            closed_trades_total=closed_count,
             updated_at=iso_now(),
         )
 

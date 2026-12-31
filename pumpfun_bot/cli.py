@@ -9,6 +9,7 @@ import signal
 
 from pumpfun_bot.config import load_config
 from pumpfun_bot.engine import TradingEngine
+from pumpfun_bot.history import resolve_sqlite_path
 from pumpfun_bot.logging_setup import setup_logging
 from pumpfun_bot import messages
 
@@ -63,7 +64,8 @@ async def _run(args: argparse.Namespace) -> None:
 
     setup_logging(config.logging.level, config.logging.file)
     logger.info(messages.CONFIG_LOADED.format(path=config.config_path))
-    logger.info(messages.HISTORY_READY.format(path=config.history.sqlite_path))
+    history_path = resolve_sqlite_path(config.history.sqlite_path, config.dry_run)
+    logger.info(messages.HISTORY_READY.format(path=history_path))
 
     engine = TradingEngine(config)
     loop = asyncio.get_running_loop()

@@ -151,6 +151,16 @@ async function refresh() {
     document.getElementById("updated-pill").textContent = `Actualizado ${fmtTime(data.updated_at)}`;
     renderSolPrice(solPrice);
 
+    const scope = data.history_scope || {};
+    const modeLabel = scope.mode_label || (dryRun ? "simulación" : "real");
+    const closedTotal = Number(scope.closed_trades_total ?? data.totals.closed_trades ?? 0);
+    const scopeNote = document.getElementById("history-scope-note");
+    if (scopeNote) {
+      scopeNote.textContent =
+        `Todo el historial guardado del modo ${modeLabel}` +
+        (closedTotal ? ` · ${closedTotal} cierres` : "");
+    }
+
     const totalEl = document.getElementById("total-pnl");
     totalEl.innerHTML = fmtMetricSolUsdt(data.totals.total_pnl_sol, solPrice);
     totalEl.className = `metric ${pnlClass(data.totals.total_pnl_sol)}`;
