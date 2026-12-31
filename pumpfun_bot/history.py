@@ -76,6 +76,22 @@ CREATE TABLE IF NOT EXISTS closed_trades (
 """
 
 
+def resolve_sqlite_path(configured: str | Path, dry_run: bool) -> Path:
+    """Prefer mode-specific DB files; keep using a legacy shared DB if present."""
+    configured_path = Path(configured)
+    mode = "dry_run" if dry_run else "live"
+    stem = configured_path.stem
+    if stem.endswith(".dry_run") or stem.endswith(".live"):
+        return configured_path
+    mode_path = configured_path.with_name(f"{stem}.{mode}{configured_path.suffix}")
+    if mode_path.exists():
+        return mode_path
+    if configured_path.exists():
+        # Preserve existing shared history; callers still filter by dry_run.
+        return configured_path
+    return mode_path
+
+
 class TradeHistory:
     def __init__(self, path: str) -> None:
         self.path = Path(path)
@@ -204,49 +220,176 @@ class TradeHistory:
                 trade.sell_signature,
             ),
         )
+        # Never close a position that belongs to the other mode.
         self._conn.execute(
-            "UPDATE positions SET status='closed' WHERE position_id=?",
-            (trade.position_id,),
+            "UPDATE positions SET status='closed' WHERE position_id=? AND dry_run=?",
+            (trade.position_id, int(trade.dry_run)),
         )
         self._conn.commit()
 
-    def load_open_positions(self, bot_id: str | None = None) -> list[Position]:
+    def load_open_positions(
+        self,
+        bot_id: str | None = None,
+        *,
+        dry_run: bool,
+    ) -> list[Position]:
         if bot_id:
             rows = self._conn.execute(
-                "SELECT * FROM positions WHERE status='open' AND bot_id=? ORDER BY opened_at",
-                (bot_id,),
+                """
+                SELECT * FROM positions
+                WHERE status='open' AND bot_id=? AND dry_run=?
+                ORDER BY opened_at
+                """,
+                (bot_id, int(dry_run)),
             ).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT * FROM positions WHERE status='open' ORDER BY opened_at"
+                """
+                SELECT * FROM positions
+                WHERE status='open' AND dry_run=?
+                ORDER BY opened_at
+                """,
+                (int(dry_run),),
             ).fetchall()
         return [self._row_to_position(row) for row in rows]
 
-    def recent_decisions(self, limit: int = 80) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT * FROM decisions ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+    def recent_decisions(
+        self,
+        limit: int = 80,
+        *,
+        dry_run: bool,
+        bot_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if bot_id:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM decisions
+                WHERE dry_run=? AND bot_id=?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (int(dry_run), bot_id, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM decisions
+                WHERE dry_run=?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (int(dry_run), limit),
+            ).fetchall()
         return [dict(row) for row in rows]
 
-    def recent_closed_trades(self, limit: int = 80) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT * FROM closed_trades ORDER BY closed_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+    def recent_closed_trades(
+        self,
+        limit: int = 80,
+        *,
+        dry_run: bool,
+        bot_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if bot_id:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM closed_trades
+                WHERE dry_run=? AND bot_id=?
+                ORDER BY closed_at DESC LIMIT ?
+                """,
+                (int(dry_run), bot_id, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM closed_trades
+                WHERE dry_run=?
+                ORDER BY closed_at DESC LIMIT ?
+                """,
+                (int(dry_run), limit),
+            ).fetchall()
         return [dict(row) for row in rows]
 
-    def realized_pnl_sol(self, bot_id: str | None = None) -> float:
+    def realized_pnl_sol(
+        self,
+        bot_id: str | None = None,
+        *,
+        dry_run: bool,
+    ) -> float:
         if bot_id:
             row = self._conn.execute(
-                "SELECT COALESCE(SUM(pnl_sol), 0) AS total FROM closed_trades WHERE bot_id=?",
-                (bot_id,),
+                """
+                SELECT COALESCE(SUM(pnl_sol), 0) AS total
+                FROM closed_trades
+                WHERE dry_run=? AND bot_id=?
+                """,
+                (int(dry_run), bot_id),
             ).fetchone()
         else:
             row = self._conn.execute(
-                "SELECT COALESCE(SUM(pnl_sol), 0) AS total FROM closed_trades"
+                """
+                SELECT COALESCE(SUM(pnl_sol), 0) AS total
+                FROM closed_trades
+                WHERE dry_run=?
+                """,
+                (int(dry_run),),
             ).fetchone()
         return float(row["total"] if row else 0.0)
+
+    def closed_pnl_series(
+        self,
+        bot_id: str | None = None,
+        *,
+        dry_run: bool,
+    ) -> list[dict[str, Any]]:
+        """Full closed-trade P&L series for charts (oldest first)."""
+        if bot_id:
+            rows = self._conn.execute(
+                """
+                SELECT closed_at, pnl_sol
+                FROM closed_trades
+                WHERE dry_run=? AND bot_id=?
+                ORDER BY closed_at ASC, position_id ASC
+                """,
+                (int(dry_run), bot_id),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT closed_at, pnl_sol
+                FROM closed_trades
+                WHERE dry_run=?
+                ORDER BY closed_at ASC, position_id ASC
+                """,
+                (int(dry_run),),
+            ).fetchall()
+        return [
+            {"closed_at": row["closed_at"], "pnl_sol": float(row["pnl_sol"] or 0.0)}
+            for row in rows
+        ]
+
+    def closed_trade_count(
+        self,
+        bot_id: str | None = None,
+        *,
+        dry_run: bool,
+    ) -> int:
+        if bot_id:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM closed_trades
+                WHERE dry_run=? AND bot_id=?
+                """,
+                (int(dry_run), bot_id),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM closed_trades
+                WHERE dry_run=?
+                """,
+                (int(dry_run),),
+            ).fetchone()
+        return int(row["total"] if row else 0)
 
     @staticmethod
     def _row_to_position(row: sqlite3.Row) -> Position:

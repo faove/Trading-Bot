@@ -22,18 +22,22 @@
   <section class="cards" id="totals">
     <article class="card">
       <h2>P&amp;L total</h2>
+      <p class="metric-note" id="history-scope-note">Todo el historial guardado del modo actual</p>
       <p id="total-pnl" class="metric">0.000000 SOL<span class="usdt-line">USDT n/d</span></p>
     </article>
     <article class="card">
       <h2>P&amp;L realizado</h2>
+      <p class="metric-note">Historial completo del modo actual</p>
       <p id="realized-pnl" class="metric">0.000000 SOL<span class="usdt-line">USDT n/d</span></p>
     </article>
     <article class="card">
       <h2>P&amp;L abierto</h2>
+      <p class="metric-note">Solo posiciones de este modo</p>
       <p id="unrealized-pnl" class="metric">0.000000 SOL<span class="usdt-line">USDT n/d</span></p>
     </article>
     <article class="card">
       <h2>Posiciones abiertas</h2>
+      <p class="metric-note">Modo actual</p>
       <p id="open-count" class="metric">0</p>
     </article>
   </section>
@@ -43,7 +47,7 @@
       <div class="panel-head">
         <div>
           <h2>P&amp;L acumulado</h2>
-          <p>Evolución en el tiempo según operaciones cerradas y P&amp;L abierto.</p>
+          <p>Historial completo guardado del modo actual (simulación o real), más el P&amp;L abierto.</p>
         </div>
         <div class="chart-toggles">
           <button type="button" id="pnl-unit-sol" class="btn btn-active">SOL</button>

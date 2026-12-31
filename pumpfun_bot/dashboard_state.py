@@ -24,6 +24,8 @@ class DashboardState:
         self._feed: deque[dict[str, Any]] = deque(maxlen=feed_limit)
         self._positions: dict[str, dict[str, Any]] = {}
         self._trades: deque[dict[str, Any]] = deque(maxlen=feed_limit)
+        self._pnl_history: list[dict[str, Any]] = []
+        self._closed_trades_total = 0
         self._updated_at = iso_now()
         self._sol_price: dict[str, Any] = unavailable_quote("not_fetched").to_dict()
         self._price_series: dict[str, list[dict[str, Any]]] = {}
@@ -93,6 +95,38 @@ class DashboardState:
             self._trades = deque(trades, maxlen=self._trades.maxlen)
             self._updated_at = iso_now()
 
+    def set_pnl_history(
+        self,
+        trades: list[dict[str, Any]],
+        *,
+        closed_count: int | None = None,
+    ) -> None:
+        with self._lock:
+            self._pnl_history = [
+                {
+                    "closed_at": row.get("closed_at"),
+                    "pnl_sol": float(row.get("pnl_sol") or 0.0),
+                }
+                for row in trades
+            ]
+            self._closed_trades_total = (
+                int(closed_count)
+                if closed_count is not None
+                else len(self._pnl_history)
+            )
+            self._updated_at = iso_now()
+
+    def append_pnl_point(self, closed_at: str, pnl_sol: float) -> None:
+        with self._lock:
+            self._pnl_history.append(
+                {"closed_at": closed_at, "pnl_sol": float(pnl_sol or 0.0)}
+            )
+            self._closed_trades_total = max(
+                self._closed_trades_total + 1,
+                len(self._pnl_history),
+            )
+            self._updated_at = iso_now()
+
     def set_sol_price(self, quote: SolUsdtQuote | dict[str, Any]) -> None:
         payload = quote.to_dict() if isinstance(quote, SolUsdtQuote) else dict(quote)
         with self._lock:
@@ -108,11 +142,14 @@ class DashboardState:
             realized = sum(float(bot.get("realized_pnl_sol") or 0.0) for bot in bots)
             unrealized = sum(float(bot.get("unrealized_pnl_sol") or 0.0) for bot in bots)
             dry_run_values = [bool(bot.get("dry_run", True)) for bot in bots] or [True]
+            dry_run = all(dry_run_values)
             started_at = None
+            closed_total = self._closed_trades_total
             if bots:
                 started_at = bots[0].get("started_at")
+                closed_total = int(bots[0].get("closed_trades_total") or closed_total)
             pnl_series = cumulative_pnl_points(
-                trades,
+                self._pnl_history,
                 started_at=str(started_at) if started_at else None,
                 unrealized_pnl_sol=unrealized,
                 now_ts=self._updated_at,
@@ -123,9 +160,16 @@ class DashboardState:
                 meta["line"] = list(series)
                 meta["candles"] = build_candles(series)
                 price_charts[position_id] = meta
+            mode_label = "simulación" if dry_run else "real"
             return {
                 "updated_at": self._updated_at,
-                "dry_run": all(dry_run_values),
+                "dry_run": dry_run,
+                "history_scope": {
+                    "dry_run": dry_run,
+                    "mode_label": mode_label,
+                    "closed_trades_total": closed_total,
+                    "totals_cover": "all_stored_history_current_mode",
+                },
                 "sol_price": dict(self._sol_price),
                 "bots": bots,
                 "feed": feed,
@@ -138,7 +182,7 @@ class DashboardState:
                 "totals": {
                     "bots": len(bots),
                     "open_positions": len(positions),
-                    "closed_trades": len(trades),
+                    "closed_trades": closed_total,
                     "realized_pnl_sol": realized,
                     "unrealized_pnl_sol": unrealized,
                     "total_pnl_sol": realized + unrealized,

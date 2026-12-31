@@ -55,8 +55,8 @@ async def test_engine_replay_dry_run_opens_and_closes(tmp_path: Path):
     )
     await engine.run(duration_seconds=1.2)
 
-    decisions = history.recent_decisions(limit=50)
-    trades = history.recent_closed_trades(limit=50)
+    decisions = history.recent_decisions(limit=50, dry_run=True)
+    trades = history.recent_closed_trades(limit=50, dry_run=True)
     assert decisions
     assert any(row["action"] == "buy" for row in decisions)
     assert trades
@@ -85,8 +85,16 @@ async def test_engine_respects_max_positions_during_replay(tmp_path: Path):
         source=ReplaySource("data/sample_new_tokens.jsonl", delay_seconds=0.0),
     )
     await engine.run(duration_seconds=0.8)
-    buys = [row for row in history.recent_decisions(limit=50) if row["action"] == "buy"]
-    skips = [row for row in history.recent_decisions(limit=50) if row["action"] == "skip"]
+    buys = [
+        row
+        for row in history.recent_decisions(limit=50, dry_run=True)
+        if row["action"] == "buy"
+    ]
+    skips = [
+        row
+        for row in history.recent_decisions(limit=50, dry_run=True)
+        if row["action"] == "skip"
+    ]
     assert len(buys) == 1
     assert any("máximo de posiciones" in (row["reason"] or "") for row in skips)
     history.close()

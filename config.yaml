@@ -52,6 +52,8 @@ dashboard:
   sol_price_refresh_seconds: 45
 
 history:
+  # Prefer data/trades.dry_run.sqlite or data/trades.live.sqlite by mode.
+  # If this shared file already exists, it is reused and filtered by dry_run.
   sqlite_path: data/trades.sqlite
 
 logging:
