@@ -91,5 +91,83 @@ async def test_dashboard_snapshot_includes_sol_usdt_price():
         assert payload["sol_price"]["usdt"] == 180.0
         assert payload["sol_price"]["source"] == "binance"
         assert payload["totals"]["total_pnl_sol"] == 0.021
+        assert "charts" in payload
+        assert isinstance(payload["charts"]["pnl"], list)
+    finally:
+        await client.close()
+
+
+async def test_dashboard_chart_assets_and_price_series():
+    from pumpfun_bot.models import Position
+
+    state = DashboardState()
+    state.register_bot(
+        {
+            "id": "pumpfun-launch-1",
+            "name": "Cazador",
+            "strategy": "launch_sniper",
+            "status": "en_ejecucion",
+            "dry_run": True,
+            "started_at": "2026-12-31T12:00:00+00:00",
+            "take_profit_pct": 25.0,
+            "stop_loss_pct": 15.0,
+            "realized_pnl_sol": 0.002,
+            "unrealized_pnl_sol": 0.001,
+        }
+    )
+    state.set_positions(
+        [
+            Position(
+                position_id="pos-1",
+                bot_id="pumpfun-launch-1",
+                mint="mint",
+                name="Cat",
+                symbol="CAT",
+                creator="creator",
+                entry_sol=0.01,
+                token_amount=1000.0,
+                entry_price_sol=0.00001,
+                opened_at="2026-12-31T12:00:05+00:00",
+                dry_run=True,
+                buy_signature="dry",
+                current_price_sol=0.000011,
+                current_value_sol=0.011,
+                unrealized_pnl_sol=0.001,
+            )
+        ]
+    )
+    state.load_trades(
+        [
+            {
+                "closed_at": "2026-12-31T12:00:20+00:00",
+                "pnl_sol": 0.002,
+                "symbol": "OLD",
+            }
+        ]
+    )
+    app = create_app(state)
+    server = TestServer(app)
+    client = TestClient(server)
+    await client.start_server()
+    try:
+        index = await client.get("/")
+        html = await index.text()
+        assert "P&amp;L acumulado" in html
+        assert "lightweight-charts" in html
+        vendor = await client.get("/static/vendor/lightweight-charts.standalone.production.js")
+        assert vendor.status == 200
+        charts_js = await client.get("/static/charts.js")
+        assert charts_js.status == 200
+
+        snapshot = await client.get("/api/snapshot")
+        payload = await snapshot.json()
+        assert payload["charts"]["pnl"]
+        assert payload["charts"]["pnl"][-1]["value"] == 0.003
+        price = payload["charts"]["prices"]["pos-1"]
+        assert price["symbol"] == "CAT"
+        assert price["line"]
+        assert price["candles"]
+        assert abs(price["take_profit_price_sol"] - 0.0000125) < 1e-12
+        assert abs(price["stop_loss_price_sol"] - 0.0000085) < 1e-12
     finally:
         await client.close()

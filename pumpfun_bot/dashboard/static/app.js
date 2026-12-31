@@ -102,14 +102,22 @@ function renderPositions(positions, solPrice) {
     body.innerHTML = `<tr><td colspan="4">No hay posiciones abiertas.</td></tr>`;
     return;
   }
+  const selected = (window.chartStateSelectedId && window.chartStateSelectedId()) || "";
   body.innerHTML = positions.map((position) => `
-    <tr>
+    <tr class="selectable ${position.position_id === selected ? "selected" : ""}" data-position-id="${position.position_id}">
       <td>${position.symbol || "?"} · ${position.name || ""}<br><small>${shortMint(position.mint)}</small></td>
       <td>${fmtSolWithUsdt(position.entry_sol, solPrice)}</td>
       <td>${fmtSolWithUsdt(position.current_value_sol, solPrice)}</td>
       <td class="${pnlClass(position.unrealized_pnl_sol)}">${fmtSolWithUsdt(position.unrealized_pnl_sol, solPrice, { signed: true })} (${Number(position.unrealized_pnl_pct || 0).toFixed(2)}%)</td>
     </tr>
   `).join("");
+  body.querySelectorAll("tr.selectable").forEach((row) => {
+    row.addEventListener("click", () => {
+      if (typeof window.selectChartPosition === "function") {
+        window.selectChartPosition(row.dataset.positionId);
+      }
+    });
+  });
 }
 
 function renderTrades(trades, solPrice) {
@@ -159,6 +167,9 @@ async function refresh() {
     renderFeed(data.feed || []);
     renderPositions(data.positions || [], solPrice);
     renderTrades(data.trades || [], solPrice);
+    if (typeof renderCharts === "function") {
+      renderCharts(data);
+    }
   } catch (error) {
     document.getElementById("updated-pill").textContent = "Sin conexión con el bot";
   }
