@@ -118,6 +118,9 @@ class TradeHistory:
             initial_buy_sol=decision.token.initial_buy_sol,
             dry_run=dry_run,
         )
+        return self.record_feed(item)
+
+    def record_feed(self, item: FeedItem) -> FeedItem:
         self._conn.execute(
             """
             INSERT INTO decisions (
@@ -136,7 +139,7 @@ class TradeHistory:
                 item.reason,
                 item.market_cap_sol,
                 item.initial_buy_sol,
-                int(dry_run),
+                int(item.dry_run),
             ),
         )
         self._conn.commit()

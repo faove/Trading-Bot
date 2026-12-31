@@ -41,7 +41,14 @@ trading:
   priority_fee_sol: 0.00005
   poll_interval_seconds: 2.0
   pool: pump
-  skip_preflight: true
+  # false = simulate before send (safer live default). true = faster land, more silent fails.
+  skip_preflight: false
+  confirm_commitment: confirmed
+  confirm_timeout_seconds: 60
+  confirm_poll_seconds: 1.5
+  sell_retry_base_seconds: 5
+  sell_retry_max_seconds: 120
+  reconcile_wallet_on_start: true
   close_positions_on_shutdown: false
 
 dashboard:

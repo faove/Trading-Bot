@@ -89,7 +89,15 @@ class TradingConfig:
     priority_fee_sol: float = 0.00005
     poll_interval_seconds: float = 2.0
     pool: str = "pump"
-    skip_preflight: bool = True
+    # Prefer preflight simulation in live mode so bad txs fail before fees.
+    # Set true only if you accept landing more often at the cost of silent fails.
+    skip_preflight: bool = False
+    confirm_commitment: str = "confirmed"
+    confirm_timeout_seconds: float = 60.0
+    confirm_poll_seconds: float = 1.5
+    sell_retry_base_seconds: float = 5.0
+    sell_retry_max_seconds: float = 120.0
+    reconcile_wallet_on_start: bool = True
     close_positions_on_shutdown: bool = False
 
 
@@ -143,6 +151,10 @@ class AppConfig:
                 "max_hold_seconds": self.trading.max_hold_seconds,
                 "slippage_pct": self.trading.slippage_pct,
                 "priority_fee_sol": self.trading.priority_fee_sol,
+                "skip_preflight": self.trading.skip_preflight,
+                "confirm_commitment": self.trading.confirm_commitment,
+                "confirm_timeout_seconds": self.trading.confirm_timeout_seconds,
+                "reconcile_wallet_on_start": self.trading.reconcile_wallet_on_start,
             },
             "dashboard": {
                 "enabled": self.dashboard.enabled,
@@ -231,7 +243,24 @@ def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = 
             priority_fee_sol=_as_float(trading_raw.get("priority_fee_sol"), 0.00005),
             poll_interval_seconds=_as_float(trading_raw.get("poll_interval_seconds"), 2.0),
             pool=str(trading_raw.get("pool") or "pump"),
-            skip_preflight=_as_bool(trading_raw.get("skip_preflight"), True),
+            skip_preflight=_as_bool(trading_raw.get("skip_preflight"), False),
+            confirm_commitment=str(
+                trading_raw.get("confirm_commitment") or "confirmed"
+            ).strip()
+            or "confirmed",
+            confirm_timeout_seconds=_as_float(
+                trading_raw.get("confirm_timeout_seconds"), 60.0
+            ),
+            confirm_poll_seconds=_as_float(trading_raw.get("confirm_poll_seconds"), 1.5),
+            sell_retry_base_seconds=_as_float(
+                trading_raw.get("sell_retry_base_seconds"), 5.0
+            ),
+            sell_retry_max_seconds=_as_float(
+                trading_raw.get("sell_retry_max_seconds"), 120.0
+            ),
+            reconcile_wallet_on_start=_as_bool(
+                trading_raw.get("reconcile_wallet_on_start"), True
+            ),
             close_positions_on_shutdown=_as_bool(
                 trading_raw.get("close_positions_on_shutdown"), False
             ),

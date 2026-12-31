@@ -21,17 +21,32 @@ TOKEN_DETECTED = (
 )
 SKIP = "Omitido {symbol} ({mint}): {reason}"
 BUY_SIM = "COMPRA SIMULADA {amount_sol:.4f} SOL de {symbol} ({mint}) tokens≈{token_amount:.4f}"
-BUY_LIVE = "COMPRA REAL enviada {amount_sol:.4f} SOL de {symbol} ({mint}) firma={signature}"
+BUY_LIVE = (
+    "COMPRA REAL confirmada {amount_sol:.4f} SOL de {symbol} ({mint}) "
+    "firma={signature} estimado={estimated}"
+)
 BUY_FAIL = "No se pudo comprar {symbol} ({mint}): {reason}"
 SELL_SIM = (
     "VENTA SIMULADA {symbol} ({mint}) motivo={reason} "
     "recibido≈{exit_sol:.6f} SOL P&L={pnl_sol:.6f} SOL ({pnl_pct:.2f}%)"
 )
 SELL_LIVE = (
-    "VENTA REAL enviada {symbol} ({mint}) motivo={reason} firma={signature} "
-    "P&L estimado={pnl_sol:.6f} SOL ({pnl_pct:.2f}%)"
+    "VENTA REAL confirmada {symbol} ({mint}) motivo={reason} firma={signature} "
+    "P&L={pnl_sol:.6f} SOL ({pnl_pct:.2f}%) estimado={estimated}"
 )
 SELL_FAIL = "No se pudo vender {symbol} ({mint}): {reason}"
+SELL_RETRY = (
+    "Venta fallida de {symbol} ({mint}); se reintenta en {retry_in:.0f}s "
+    "(intento {attempt}): {reason}"
+)
+RECONCILE_ZERO = (
+    "Reconciliación: la wallet no tiene tokens de {symbol} ({mint}); "
+    "se cierra la posición local sin vender."
+)
+RECONCILE_UPDATE = (
+    "Reconciliación: saldo on-chain de {symbol} ({mint}) "
+    "ajustado a {token_amount:.6f} tokens."
+)
 POSITION_UPDATE = (
     "Posición {symbol}: valor≈{value_sol:.6f} SOL P&L={pnl_sol:.6f} SOL ({pnl_pct:.2f}%)"
 )

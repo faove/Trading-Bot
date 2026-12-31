@@ -78,6 +78,9 @@ Revisa `config.yaml`. Los valores importantes:
 | `trading.max_hold_seconds` | Venta por tiempo | `90` |
 | `trading.slippage_pct` | Slippage de PumpPortal | `15` |
 | `trading.priority_fee_sol` | Priority fee | `0.00005` |
+| `trading.skip_preflight` | Si `true`, salta la simulación previa al envío (más rápido, más fallos silenciosos). Por defecto `false` en modo real | `false` |
+| `trading.confirm_timeout_seconds` | Espera máxima a confirmación on-chain tras enviar | `60` |
+| `trading.reconcile_wallet_on_start` | En modo real, alinear posiciones abiertas con el saldo de tokens de la wallet | `true` |
 | `dashboard.host` | Interfaz del panel | `127.0.0.1` |
 | `dashboard.port` | Puerto del panel | `8787` |
 | `dashboard.sol_price_refresh_seconds` | Cada cuánto refrescar SOL/USDT | `45` |
@@ -197,6 +200,10 @@ Para añadir una estrategia: crea una clase en `strategies/`, regístrala en `st
 - `.env` está en `.gitignore`. No lo subas a git.
 - El panel no muestra claves.
 - Slippage y priority fee tienen valores por defecto moderados; súbelos solo si entiendes el efecto.
+- En modo real el bot **espera confirmación** (`confirmed`/`finalized`) antes de abrir o cerrar una posición. Si una venta falla o no confirma, la posición **sigue abierta** y se reintenta con backoff; no se marca como cerrada.
+- Los montos de P&amp;L reales salen del saldo SOL/token de la transacción confirmada (incluye fees de red/priority y el efecto de la comisión PumpPortal ~0,5 %). Si no se pueden leer, se usa la estimación de curva y se marca como estimado.
+- `skip_preflight: false` (por defecto) simula la tx antes de enviarla: menos fees tirados a txs inviables, a cambio de algo más de latencia y posibles rechazos por simulación. `true` puede ayudar a aterrizar en congestión, pero el fallo puede aparecer solo al confirmar.
+- Si una tx se envía y **agota el timeout** de confirmación, el bot no abre/cierra la posición: revisa la firma en un explorador por si aterrizó tarde.
 - Cierra el bot con `Ctrl+C`. Por defecto **no** vende las posiciones abiertas al apagar; en modo real revísalas a mano.
 
 ---
