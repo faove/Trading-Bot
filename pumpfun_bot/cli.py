@@ -47,11 +47,41 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="Puerto del panel local (por defecto 8787)",
     )
+    parser.add_argument(
+        "--recompute-history",
+        action="store_true",
+        help=(
+            "Marca outliers históricos como inválidos (sin borrar) y sale. "
+            "Usa --recompute-history-dry-run para solo informar."
+        ),
+    )
+    parser.add_argument(
+        "--recompute-history-dry-run",
+        action="store_true",
+        help="Con --recompute-history: no escribe, solo muestra el informe",
+    )
     return parser
 
 
 async def _run(args: argparse.Namespace) -> None:
     config = load_config(args.config)
+    if args.recompute_history or args.recompute_history_dry_run:
+        from pumpfun_bot.recompute_history import recompute_history
+
+        path = resolve_sqlite_path(config.history.sqlite_path, config.dry_run)
+        result = recompute_history(
+            path,
+            dry_run=config.dry_run,
+            apply=not args.recompute_history_dry_run,
+        )
+        print(f"DB: {result['db_path']}")
+        print(f"Escaneadas: {result['scanned']}")
+        print(f"Nuevas marcadas: {result['newly_flagged']} (apply={result['applied']})")
+        print(
+            f"P&L sin inválidas: {result['realized_pnl_excluding_invalid']:.6f} SOL "
+            f"(antes {result['realized_pnl_including_invalid']:.6f} SOL)"
+        )
+        return
     if args.replay:
         config.source.kind = "replay"
         config.source.replay_path = args.replay

@@ -152,16 +152,24 @@ function renderTrades(trades, solPrice) {
     body.innerHTML = `<tr><td colspan="6">Todavía no hay operaciones cerradas.</td></tr>`;
     return;
   }
-  body.innerHTML = trades.map((trade) => `
-    <tr>
+  body.innerHTML = trades.map((trade) => {
+    const invalid = Boolean(Number(trade.invalid) || trade.invalid);
+    const reason = trade.exit_reason || "—";
+    const label = invalid
+      ? `${reason}<br><small class="neg">INVÁLIDA: ${trade.invalid_reason || "outlier"}</small>`
+      : reason;
+    const fees = Number(trade.fees_sol || 0);
+    return `
+    <tr class="${invalid ? "row-invalid" : ""}">
       <td>${fmtTime(trade.closed_at)}</td>
       <td>${trade.symbol || "?"} · ${trade.name || ""}<br><small>${shortMint(trade.mint)}</small></td>
-      <td>${trade.exit_reason || "—"}</td>
+      <td>${label}</td>
       <td>${fmtSolWithUsdt(trade.entry_sol, solPrice)}</td>
-      <td>${fmtSolWithUsdt(trade.exit_sol, solPrice)}</td>
+      <td>${fmtSolWithUsdt(trade.exit_sol, solPrice)}${fees ? `<br><small>fees ${fees.toFixed(6)} SOL</small>` : ""}</td>
       <td class="${pnlClass(trade.pnl_sol)}">${fmtSolWithUsdt(trade.pnl_sol, solPrice, { signed: true })} (${Number(trade.pnl_pct || 0).toFixed(2)}%)</td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
 }
 
 async function refresh() {
@@ -199,6 +207,10 @@ async function refresh() {
       solPrice
     );
     document.getElementById("open-count").textContent = String(data.totals.open_positions || 0);
+    const feesEl = document.getElementById("fees-paid");
+    if (feesEl) {
+      feesEl.innerHTML = fmtMetricSolUsdt(data.totals.fees_paid_sol || 0, solPrice);
+    }
     renderBots(data.bots || [], solPrice);
     renderFeed(data.feed || []);
     renderPositions(data.positions || [], solPrice);

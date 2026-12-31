@@ -71,9 +71,18 @@ CREATE TABLE IF NOT EXISTS closed_trades (
     closed_at TEXT NOT NULL,
     dry_run INTEGER NOT NULL,
     buy_signature TEXT,
-    sell_signature TEXT
+    sell_signature TEXT,
+    fees_sol REAL NOT NULL DEFAULT 0,
+    invalid INTEGER NOT NULL DEFAULT 0,
+    invalid_reason TEXT NOT NULL DEFAULT ''
 );
 """
+
+_CLOSED_TRADE_MIGRATIONS = (
+    ("fees_sol", "REAL NOT NULL DEFAULT 0"),
+    ("invalid", "INTEGER NOT NULL DEFAULT 0"),
+    ("invalid_reason", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 def resolve_sqlite_path(configured: str | Path, dry_run: bool) -> Path:
@@ -99,10 +108,20 @@ class TradeHistory:
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        self._migrate()
         self._conn.commit()
 
     def close(self) -> None:
         self._conn.close()
+
+    def _migrate(self) -> None:
+        existing = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(closed_trades)").fetchall()
+        }
+        for column, ddl in _CLOSED_TRADE_MIGRATIONS:
+            if column not in existing:
+                self._conn.execute(f"ALTER TABLE closed_trades ADD COLUMN {column} {ddl}")
 
     def record_decision(self, bot_id: str, decision: Decision, dry_run: bool) -> FeedItem:
         item = FeedItem(
@@ -201,8 +220,8 @@ class TradeHistory:
             INSERT OR REPLACE INTO closed_trades (
                 position_id, bot_id, mint, name, symbol, entry_sol, exit_sol,
                 token_amount, pnl_sol, pnl_pct, exit_reason, opened_at, closed_at,
-                dry_run, buy_signature, sell_signature
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                dry_run, buy_signature, sell_signature, fees_sol, invalid, invalid_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 trade.position_id,
@@ -221,6 +240,9 @@ class TradeHistory:
                 int(trade.dry_run),
                 trade.buy_signature,
                 trade.sell_signature,
+                float(trade.fees_sol or 0.0),
+                int(trade.invalid),
+                trade.invalid_reason or "",
             ),
         )
         # Never close a position that belongs to the other mode.
@@ -229,6 +251,67 @@ class TradeHistory:
             (trade.position_id, int(trade.dry_run)),
         )
         self._conn.commit()
+
+    def flag_trade_invalid(
+        self,
+        position_id: str,
+        *,
+        reason: str,
+        invalid: bool = True,
+    ) -> None:
+        self._conn.execute(
+            """
+            UPDATE closed_trades
+            SET invalid=?, invalid_reason=?
+            WHERE position_id=?
+            """,
+            (int(invalid), reason, position_id),
+        )
+        self._conn.commit()
+
+    def iter_closed_trades(
+        self,
+        *,
+        dry_run: bool | None = None,
+        include_invalid: bool = True,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if dry_run is not None:
+            clauses.append("dry_run=?")
+            params.append(int(dry_run))
+        if not include_invalid:
+            clauses.append("COALESCE(invalid, 0)=0")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM closed_trades {where} ORDER BY closed_at ASC, position_id ASC",
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def fees_paid_sol(
+        self,
+        bot_id: str | None = None,
+        *,
+        dry_run: bool,
+        include_invalid: bool = False,
+    ) -> float:
+        clauses = ["dry_run=?"]
+        params: list[Any] = [int(dry_run)]
+        if bot_id:
+            clauses.append("bot_id=?")
+            params.append(bot_id)
+        if not include_invalid:
+            clauses.append("COALESCE(invalid, 0)=0")
+        row = self._conn.execute(
+            f"""
+            SELECT COALESCE(SUM(fees_sol), 0) AS total
+            FROM closed_trades
+            WHERE {' AND '.join(clauses)}
+            """,
+            params,
+        ).fetchone()
+        return float(row["total"] if row else 0.0)
 
     def load_open_positions(
         self,
@@ -289,25 +372,24 @@ class TradeHistory:
         *,
         dry_run: bool,
         bot_id: str | None = None,
+        include_invalid: bool = True,
     ) -> list[dict[str, Any]]:
+        clauses = ["dry_run=?"]
+        params: list[Any] = [int(dry_run)]
         if bot_id:
-            rows = self._conn.execute(
-                """
-                SELECT * FROM closed_trades
-                WHERE dry_run=? AND bot_id=?
-                ORDER BY closed_at DESC LIMIT ?
-                """,
-                (int(dry_run), bot_id, limit),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                """
-                SELECT * FROM closed_trades
-                WHERE dry_run=?
-                ORDER BY closed_at DESC LIMIT ?
-                """,
-                (int(dry_run), limit),
-            ).fetchall()
+            clauses.append("bot_id=?")
+            params.append(bot_id)
+        if not include_invalid:
+            clauses.append("COALESCE(invalid, 0)=0")
+        params.append(limit)
+        rows = self._conn.execute(
+            f"""
+            SELECT * FROM closed_trades
+            WHERE {' AND '.join(clauses)}
+            ORDER BY closed_at DESC LIMIT ?
+            """,
+            params,
+        ).fetchall()
         return [dict(row) for row in rows]
 
     def realized_pnl_sol(
@@ -315,25 +397,23 @@ class TradeHistory:
         bot_id: str | None = None,
         *,
         dry_run: bool,
+        include_invalid: bool = False,
     ) -> float:
+        clauses = ["dry_run=?"]
+        params: list[Any] = [int(dry_run)]
         if bot_id:
-            row = self._conn.execute(
-                """
-                SELECT COALESCE(SUM(pnl_sol), 0) AS total
-                FROM closed_trades
-                WHERE dry_run=? AND bot_id=?
-                """,
-                (int(dry_run), bot_id),
-            ).fetchone()
-        else:
-            row = self._conn.execute(
-                """
-                SELECT COALESCE(SUM(pnl_sol), 0) AS total
-                FROM closed_trades
-                WHERE dry_run=?
-                """,
-                (int(dry_run),),
-            ).fetchone()
+            clauses.append("bot_id=?")
+            params.append(bot_id)
+        if not include_invalid:
+            clauses.append("COALESCE(invalid, 0)=0")
+        row = self._conn.execute(
+            f"""
+            SELECT COALESCE(SUM(pnl_sol), 0) AS total
+            FROM closed_trades
+            WHERE {' AND '.join(clauses)}
+            """,
+            params,
+        ).fetchone()
         return float(row["total"] if row else 0.0)
 
     def closed_pnl_series(
@@ -341,28 +421,25 @@ class TradeHistory:
         bot_id: str | None = None,
         *,
         dry_run: bool,
+        include_invalid: bool = False,
     ) -> list[dict[str, Any]]:
         """Full closed-trade P&L series for charts (oldest first)."""
+        clauses = ["dry_run=?"]
+        params: list[Any] = [int(dry_run)]
         if bot_id:
-            rows = self._conn.execute(
-                """
-                SELECT closed_at, pnl_sol
-                FROM closed_trades
-                WHERE dry_run=? AND bot_id=?
-                ORDER BY closed_at ASC, position_id ASC
-                """,
-                (int(dry_run), bot_id),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                """
-                SELECT closed_at, pnl_sol
-                FROM closed_trades
-                WHERE dry_run=?
-                ORDER BY closed_at ASC, position_id ASC
-                """,
-                (int(dry_run),),
-            ).fetchall()
+            clauses.append("bot_id=?")
+            params.append(bot_id)
+        if not include_invalid:
+            clauses.append("COALESCE(invalid, 0)=0")
+        rows = self._conn.execute(
+            f"""
+            SELECT closed_at, pnl_sol
+            FROM closed_trades
+            WHERE {' AND '.join(clauses)}
+            ORDER BY closed_at ASC, position_id ASC
+            """,
+            params,
+        ).fetchall()
         return [
             {"closed_at": row["closed_at"], "pnl_sol": float(row["pnl_sol"] or 0.0)}
             for row in rows
@@ -373,25 +450,23 @@ class TradeHistory:
         bot_id: str | None = None,
         *,
         dry_run: bool,
+        include_invalid: bool = False,
     ) -> int:
+        clauses = ["dry_run=?"]
+        params: list[Any] = [int(dry_run)]
         if bot_id:
-            row = self._conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM closed_trades
-                WHERE dry_run=? AND bot_id=?
-                """,
-                (int(dry_run), bot_id),
-            ).fetchone()
-        else:
-            row = self._conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM closed_trades
-                WHERE dry_run=?
-                """,
-                (int(dry_run),),
-            ).fetchone()
+            clauses.append("bot_id=?")
+            params.append(bot_id)
+        if not include_invalid:
+            clauses.append("COALESCE(invalid, 0)=0")
+        row = self._conn.execute(
+            f"""
+            SELECT COUNT(*) AS total
+            FROM closed_trades
+            WHERE {' AND '.join(clauses)}
+            """,
+            params,
+        ).fetchone()
         return int(row["total"] if row else 0)
 
     @staticmethod

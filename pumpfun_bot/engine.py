@@ -185,11 +185,27 @@ class TradingEngine:
 
     async def _open_position(self, token: NewToken, amount_sol: float) -> None:
         quote = None
+        priced = False
         if self.pricer is not None:
+            priced = True
             try:
                 quote = await self.pricer.quote_token(token)
             except Exception as exc:
                 logger.warning(messages.PRICE_FAIL.format(mint=token.mint, reason=str(exc)))
+        if priced and (quote is None or not getattr(quote, "pricing_trusted", True)):
+            reason = (
+                (quote.reject_reason if quote is not None else "")
+                or "sin cotización confiable de la curva (no se abre posición)"
+            )
+            logger.warning(
+                messages.SKIP.format(
+                    symbol=token.symbol or "?",
+                    mint=token.mint,
+                    reason=reason,
+                )
+            )
+            self._record_action_feed(token=token, action="skip", reason=reason)
+            return
         try:
             fill = await self.executor.buy(token, amount_sol, quote)
         except Exception as exc:
@@ -270,18 +286,37 @@ class TradingEngine:
                     quote = await self.pricer.quote_mint(position.mint)
                 except Exception as exc:
                     logger.warning(messages.PRICE_FAIL.format(mint=position.mint, reason=str(exc)))
-            if quote is not None:
-                value = simulate_sell_sol(
-                    quote.virtual_sol_reserves,
-                    quote.virtual_token_reserves,
-                    position.token_amount,
+            trusted_quote = quote if quote is not None and quote.pricing_trusted else None
+            if trusted_quote is not None:
+                if self.config.dry_run:
+                    from pumpfun_bot.fees import simulate_sell_with_fees
+
+                    value, _fees = simulate_sell_with_fees(
+                        trusted_quote,
+                        position.token_amount,
+                        fees=self.config.fees,
+                        trading=self.config.trading,
+                    )
+                else:
+                    value = simulate_sell_sol(
+                        trusted_quote.virtual_sol_reserves,
+                        trusted_quote.virtual_token_reserves,
+                        position.token_amount,
+                        fee_bps=self.config.fees.pump_protocol_fee_bps,
+                    )
+                if value > 0 and position.token_amount > 0:
+                    position.current_value_sol = value
+                    position.current_price_sol = value / position.token_amount
+                    position.unrealized_pnl_sol = value - position.entry_sol
+                    position.unrealized_pnl_pct = pnl_pct(position.entry_sol, value)
+            elif quote is not None and not quote.pricing_trusted:
+                # Do not mark-to-market with garbage (non-SOL quote / mayhem / jump).
+                logger.warning(
+                    "Precio ignorado para %s (%s): %s",
+                    position.symbol or "?",
+                    position.mint,
+                    quote.reject_reason or "cotización no confiable",
                 )
-                position.current_value_sol = value
-                position.current_price_sol = (
-                    value / position.token_amount if position.token_amount else 0.0
-                )
-                position.unrealized_pnl_sol = value - position.entry_sol
-                position.unrealized_pnl_pct = pnl_pct(position.entry_sol, value)
             if self._sell_in_backoff(position, now):
                 continue
             signal = evaluate_exit(
@@ -289,13 +324,16 @@ class TradingEngine:
                 position.current_value_sol or position.entry_sol,
                 now,
                 self.config.trading,
-                curve_complete=bool(quote.complete) if quote is not None else False,
+                curve_complete=bool(trusted_quote.complete) if trusted_quote is not None else False,
             )
             # Keep retrying a previously failed live sell once backoff expires.
             pending_sell_retry = position.sell_attempts > 0 and bool(position.last_sell_error)
             if signal.should_exit or pending_sell_retry:
+                if self.config.dry_run and trusted_quote is None:
+                    # Never close a dry-run position on an untrusted/missing quote.
+                    continue
                 exit_reason = signal.reason if signal.should_exit else "reintento_venta"
-                await self._close_position(position, exit_reason, quote)
+                await self._close_position(position, exit_reason, trusted_quote)
         self._refresh_dashboard()
 
     def _sell_in_backoff(self, position: Position, now: datetime) -> bool:
@@ -351,6 +389,7 @@ class TradingEngine:
         position.sell_attempts = 0
         position.next_sell_after = ""
         position.last_sell_error = ""
+        fees_sol = float(fill.fee_sol or 0.0)
         pnl_sol = fill.amount_sol - position.entry_sol
         pnl_percent = pnl_pct(position.entry_sol, fill.amount_sol)
         trade = ClosedTrade(
@@ -370,6 +409,7 @@ class TradingEngine:
             dry_run=fill.dry_run,
             buy_signature=position.buy_signature,
             sell_signature=fill.signature,
+            fees_sol=fees_sol,
         )
         self.history.record_fill(self.config.bot.id, position.position_id, fill)
         self.history.record_closed_trade(trade)
@@ -406,7 +446,7 @@ class TradingEngine:
         if self._rpc is None:
             self._rpc = SolanaRpc(self.config.source.rpc_url, session=self._session)
         if self.pricer is None:
-            self.pricer = CurvePricer(self._rpc)
+            self.pricer = CurvePricer(self._rpc, pricing=self.config.pricing)
         if self.sol_price_feed is None:
             self.sol_price_feed = SolUsdtPriceFeed(
                 session=self._session,
@@ -415,7 +455,10 @@ class TradingEngine:
             self._owns_sol_price_feed = True
         if self.executor is None:
             if self.config.dry_run:
-                self.executor = DryRunExecutor()
+                self.executor = DryRunExecutor(
+                    trading=self.config.trading,
+                    fees=self.config.fees,
+                )
             else:
                 try:
                     keypair = load_trading_keypair()
@@ -612,6 +655,7 @@ class TradingEngine:
                 "realized_pnl_sol": 0.0,
                 "unrealized_pnl_sol": 0.0,
                 "total_pnl_sol": 0.0,
+                "fees_paid_sol": 0.0,
             }
         )
 
@@ -624,11 +668,18 @@ class TradingEngine:
         realized = self.history.realized_pnl_sol(
             self.config.bot.id,
             dry_run=self.config.dry_run,
+            include_invalid=False,
         )
         unrealized = sum(position.unrealized_pnl_sol for position in open_positions)
         closed_count = self.history.closed_trade_count(
             self.config.bot.id,
             dry_run=self.config.dry_run,
+            include_invalid=False,
+        )
+        fees_paid = self.history.fees_paid_sol(
+            self.config.bot.id,
+            dry_run=self.config.dry_run,
+            include_invalid=False,
         )
         self.state.set_positions(open_positions)
         self.state.update_bot(
@@ -640,6 +691,7 @@ class TradingEngine:
             realized_pnl_sol=realized,
             unrealized_pnl_sol=unrealized,
             total_pnl_sol=realized + unrealized,
+            fees_paid_sol=fees_paid,
             closed_trades_total=closed_count,
             updated_at=iso_now(),
         )

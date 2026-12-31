@@ -51,6 +51,22 @@ trading:
   reconcile_wallet_on_start: true
   close_positions_on_shutdown: false
 
+# Simulated + reported fee stack (live fills still use on-chain wallet deltas).
+fees:
+  # pump.fun Global.fee_basis_points (~95 bps on mainnet).
+  pump_protocol_fee_bps: 95
+  # PumpPortal Local Transaction API: 0.5%.
+  pumpportal_local_fee_bps: 50
+  base_network_fee_sol: 0.000005
+
+# Reject impossible / non-SOL curve quotes before open or mark-to-market.
+pricing:
+  min_virtual_sol_reserves: 15
+  max_virtual_sol_reserves: 150
+  max_price_jump_ratio: 5
+  require_sol_quote: true
+  reject_mayhem: true
+
 dashboard:
   enabled: true
   host: 127.0.0.1

@@ -157,6 +157,7 @@ th { color: var(--muted); font-weight: 600; }
 .tag-skip { background: #2a3138; color: var(--muted); }
 .tag-fail { background: #3a1b22; color: var(--red); }
 .tag-warn { background: #3a3218; color: #e6c35c; }
+.row-invalid { opacity: 0.55; }
 
 footer { padding: 20px 0 32px; color: var(--muted); font-size: 13px; }
 code { color: var(--blue); }

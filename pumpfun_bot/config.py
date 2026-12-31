@@ -102,6 +102,25 @@ class TradingConfig:
 
 
 @dataclass
+class FeeConfig:
+    # pump.fun Global.fee_basis_points on mainnet (~95 bps as of 2026).
+    pump_protocol_fee_bps: int = 95
+    # PumpPortal Local Transaction API fee (documented 0.5%).
+    pumpportal_local_fee_bps: int = 50
+    # Typical signature base fee (~5000 lamports).
+    base_network_fee_sol: float = 0.000005
+
+
+@dataclass
+class PricingConfig:
+    min_virtual_sol_reserves: float = 15.0
+    max_virtual_sol_reserves: float = 150.0
+    max_price_jump_ratio: float = 5.0
+    require_sol_quote: bool = True
+    reject_mayhem: bool = True
+
+
+@dataclass
 class DashboardConfig:
     enabled: bool = True
     host: str = "127.0.0.1"
@@ -127,6 +146,8 @@ class AppConfig:
     source: SourceConfig = field(default_factory=SourceConfig)
     filters: FilterConfig = field(default_factory=FilterConfig)
     trading: TradingConfig = field(default_factory=TradingConfig)
+    fees: FeeConfig = field(default_factory=FeeConfig)
+    pricing: PricingConfig = field(default_factory=PricingConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     history: HistoryConfig = field(default_factory=HistoryConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
@@ -156,6 +177,18 @@ class AppConfig:
                 "confirm_timeout_seconds": self.trading.confirm_timeout_seconds,
                 "reconcile_wallet_on_start": self.trading.reconcile_wallet_on_start,
             },
+            "fees": {
+                "pump_protocol_fee_bps": self.fees.pump_protocol_fee_bps,
+                "pumpportal_local_fee_bps": self.fees.pumpportal_local_fee_bps,
+                "base_network_fee_sol": self.fees.base_network_fee_sol,
+            },
+            "pricing": {
+                "min_virtual_sol_reserves": self.pricing.min_virtual_sol_reserves,
+                "max_virtual_sol_reserves": self.pricing.max_virtual_sol_reserves,
+                "max_price_jump_ratio": self.pricing.max_price_jump_ratio,
+                "require_sol_quote": self.pricing.require_sol_quote,
+                "reject_mayhem": self.pricing.reject_mayhem,
+            },
             "dashboard": {
                 "enabled": self.dashboard.enabled,
                 "host": self.dashboard.host,
@@ -181,6 +214,8 @@ def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = 
     source_raw = raw.get("source") or {}
     filters_raw = raw.get("filters") or {}
     trading_raw = raw.get("trading") or {}
+    fees_raw = raw.get("fees") or {}
+    pricing_raw = raw.get("pricing") or {}
     dashboard_raw = raw.get("dashboard") or {}
     history_raw = raw.get("history") or {}
     logging_raw = raw.get("logging") or {}
@@ -264,6 +299,22 @@ def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = 
             close_positions_on_shutdown=_as_bool(
                 trading_raw.get("close_positions_on_shutdown"), False
             ),
+        ),
+        fees=FeeConfig(
+            pump_protocol_fee_bps=_as_int(fees_raw.get("pump_protocol_fee_bps"), 95),
+            pumpportal_local_fee_bps=_as_int(fees_raw.get("pumpportal_local_fee_bps"), 50),
+            base_network_fee_sol=_as_float(fees_raw.get("base_network_fee_sol"), 0.000005),
+        ),
+        pricing=PricingConfig(
+            min_virtual_sol_reserves=_as_float(
+                pricing_raw.get("min_virtual_sol_reserves"), 15.0
+            ),
+            max_virtual_sol_reserves=_as_float(
+                pricing_raw.get("max_virtual_sol_reserves"), 150.0
+            ),
+            max_price_jump_ratio=_as_float(pricing_raw.get("max_price_jump_ratio"), 5.0),
+            require_sol_quote=_as_bool(pricing_raw.get("require_sol_quote"), True),
+            reject_mayhem=_as_bool(pricing_raw.get("reject_mayhem"), True),
         ),
         dashboard=DashboardConfig(
             enabled=_as_bool(dashboard_raw.get("enabled"), True),
