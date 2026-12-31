@@ -81,6 +81,10 @@ Revisa `config.yaml`. Los valores importantes:
 | `trading.skip_preflight` | Si `true`, salta la simulación previa al envío (más rápido, más fallos silenciosos). Por defecto `false` en modo real | `false` |
 | `trading.confirm_timeout_seconds` | Espera máxima a confirmación on-chain tras enviar | `60` |
 | `trading.reconcile_wallet_on_start` | En modo real, alinear posiciones abiertas con el saldo de tokens de la wallet | `true` |
+| `fees.pump_protocol_fee_bps` | Fee del protocolo pump.fun (Global ≈ 95 bps) | `95` |
+| `fees.pumpportal_local_fee_bps` | Fee PumpPortal Local API (0,5 %) | `50` |
+| `fees.base_network_fee_sol` | Fee base de red por tx | `0.000005` |
+| `pricing.max_virtual_sol_reserves` | Rechaza cotizaciones SOL imposibles (p. ej. quote_mint no-SOL) | `150` |
 | `dashboard.host` | Interfaz del panel | `127.0.0.1` |
 | `dashboard.port` | Puerto del panel | `8787` |
 | `dashboard.sol_price_refresh_seconds` | Cada cuánto refrescar SOL/USDT | `45` |
@@ -204,6 +208,9 @@ Para añadir una estrategia: crea una clase en `strategies/`, regístrala en `st
 - Los montos de P&amp;L reales salen del saldo SOL/token de la transacción confirmada (incluye fees de red/priority y el efecto de la comisión PumpPortal ~0,5 %). Si no se pueden leer, se usa la estimación de curva y se marca como estimado.
 - `skip_preflight: false` (por defecto) simula la tx antes de enviarla: menos fees tirados a txs inviables, a cambio de algo más de latencia y posibles rechazos por simulación. `true` puede ayudar a aterrizar en congestión, pero el fallo puede aparecer solo al confirmar.
 - Si una tx se envía y **agota el timeout** de confirmación, el bot no abre/cierra la posición: revisa la firma en un explorador por si aterrizó tarde.
+- Las curvas con `quote_mint` distinto de SOL (create_v2 / pares custom) o modo mayhem **no se cotizan** con la fórmula clásica: el bot no abre ni marca P&amp;L con esos datos (evita PnL imposibles).
+- En DRY_RUN se descuentan fees configurables (protocolo + PumpPortal local + priority + red) y slippage a la salida.
+- Para marcar outliers históricos sin borrarlos: `python -m pumpfun_bot --recompute-history` (o `python -m pumpfun_bot.recompute_history`). Usa `--recompute-history-dry-run` para solo ver el informe.
 - Cierra el bot con `Ctrl+C`. Por defecto **no** vende las posiciones abiertas al apagar; en modo real revísalas a mano.
 
 ---

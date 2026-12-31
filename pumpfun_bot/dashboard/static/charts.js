@@ -234,9 +234,15 @@ function renderPriceChart(snapshot) {
   }
   if (empty) empty.hidden = true;
   chartState.priceSeries.setData(data);
-  addLevelLine(Number(meta.entry_price_sol), "#6cb6ff", "Entrada");
-  addLevelLine(Number(meta.take_profit_price_sol), "#3dd68c", "Take-profit");
-  addLevelLine(Number(meta.stop_loss_price_sol), "#ff6b7a", "Stop-loss");
+  if (Number(meta.entry_price_sol) > 0) {
+    addLevelLine(Number(meta.entry_price_sol), "#6cb6ff", "Entrada");
+  }
+  if (Number(meta.take_profit_price_sol) > 0) {
+    addLevelLine(Number(meta.take_profit_price_sol), "#3dd68c", "Take-profit");
+  }
+  if (Number(meta.stop_loss_price_sol) > 0) {
+    addLevelLine(Number(meta.stop_loss_price_sol), "#ff6b7a", "Stop-loss");
+  }
   chartState.priceChart.timeScale().fitContent();
   if (legend) {
     legend.textContent =

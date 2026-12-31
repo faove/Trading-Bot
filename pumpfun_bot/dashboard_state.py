@@ -55,13 +55,16 @@ class DashboardState:
             for position in positions:
                 series = self._price_series.setdefault(position.position_id, [])
                 price = float(position.current_price_sol or position.entry_price_sol or 0.0)
-                if not series and position.opened_at:
+                entry_price = float(position.entry_price_sol or 0.0)
+                # Never chart a literal zero (looks like a crash to 0.00); keep last good.
+                if not series and position.opened_at and entry_price > 0:
                     append_price_sample(
                         series,
                         time=unix_seconds(position.opened_at),
-                        price_sol=float(position.entry_price_sol or price),
+                        price_sol=entry_price,
                     )
-                append_price_sample(series, time=now, price_sol=price)
+                if price > 0:
+                    append_price_sample(series, time=now, price_sol=price)
                 bot = self._bots.get(position.bot_id) or {}
                 levels = price_levels(
                     entry_sol=float(position.entry_sol),
@@ -141,6 +144,7 @@ class DashboardState:
             feed = list(self._feed)
             realized = sum(float(bot.get("realized_pnl_sol") or 0.0) for bot in bots)
             unrealized = sum(float(bot.get("unrealized_pnl_sol") or 0.0) for bot in bots)
+            fees_paid = sum(float(bot.get("fees_paid_sol") or 0.0) for bot in bots)
             dry_run_values = [bool(bot.get("dry_run", True)) for bot in bots] or [True]
             dry_run = all(dry_run_values)
             started_at = None
@@ -186,5 +190,6 @@ class DashboardState:
                     "realized_pnl_sol": realized,
                     "unrealized_pnl_sol": unrealized,
                     "total_pnl_sol": realized + unrealized,
+                    "fees_paid_sol": fees_paid,
                 },
             }

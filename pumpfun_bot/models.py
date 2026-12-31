@@ -62,6 +62,9 @@ class Fill:
     estimated: bool = False
     fee_sol: float = 0.0
     platform_fee_sol: float = 0.0
+    protocol_fee_sol: float = 0.0
+    priority_fee_sol: float = 0.0
+    network_fee_sol: float = 0.0
 
 
 @dataclass
@@ -76,6 +79,13 @@ class CurveQuote:
     price_sol: float
     market_cap_sol: float
     fetched_at: str = field(default_factory=iso_now)
+    creator: str = ""
+    is_mayhem_mode: bool = False
+    is_cashback_coin: bool = False
+    quote_mint: str = "11111111111111111111111111111111"
+    is_sol_quote: bool = True
+    pricing_trusted: bool = True
+    reject_reason: str = ""
 
 
 @dataclass
@@ -124,6 +134,9 @@ class ClosedTrade:
     dry_run: bool
     buy_signature: str
     sell_signature: str
+    fees_sol: float = 0.0
+    invalid: bool = False
+    invalid_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
