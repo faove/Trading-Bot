@@ -98,6 +98,7 @@ class DashboardConfig:
     enabled: bool = True
     host: str = "127.0.0.1"
     port: int = 8787
+    sol_price_refresh_seconds: float = 45.0
 
 
 @dataclass
@@ -147,6 +148,7 @@ class AppConfig:
                 "enabled": self.dashboard.enabled,
                 "host": self.dashboard.host,
                 "port": self.dashboard.port,
+                "sol_price_refresh_seconds": self.dashboard.sol_price_refresh_seconds,
             },
         }
 
@@ -238,6 +240,9 @@ def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = 
             enabled=_as_bool(dashboard_raw.get("enabled"), True),
             host=str(os.environ.get("DASHBOARD_HOST") or dashboard_raw.get("host") or "127.0.0.1"),
             port=_as_int(os.environ.get("DASHBOARD_PORT") or dashboard_raw.get("port"), 8787),
+            sol_price_refresh_seconds=_as_float(
+                dashboard_raw.get("sol_price_refresh_seconds"), 45.0
+            ),
         ),
         history=HistoryConfig(
             sqlite_path=str(history_raw.get("sqlite_path") or "data/trades.sqlite"),
