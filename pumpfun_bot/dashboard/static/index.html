@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panel pump.fun</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">Bot local · Solana</p>
+      <h1>Panel de trading pump.fun</h1>
+    </div>
+    <div class="status-pills">
+      <span id="dry-run-pill" class="pill pill-safe">DRY_RUN: …</span>
+      <span id="updated-pill" class="pill">Actualizando…</span>
+    </div>
+  </header>
+
+  <section class="cards" id="totals">
+    <article class="card">
+      <h2>P&amp;L total</h2>
+      <p id="total-pnl" class="metric">0.000000 SOL</p>
+    </article>
+    <article class="card">
+      <h2>P&amp;L realizado</h2>
+      <p id="realized-pnl" class="metric">0.000000 SOL</p>
+    </article>
+    <article class="card">
+      <h2>P&amp;L abierto</h2>
+      <p id="unrealized-pnl" class="metric">0.000000 SOL</p>
+    </article>
+    <article class="card">
+      <h2>Posiciones abiertas</h2>
+      <p id="open-count" class="metric">0</p>
+    </article>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Bots</h2>
+      <p>Preparado para mostrar varias estrategias más adelante.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Bot</th>
+            <th>Estrategia</th>
+            <th>Estado</th>
+            <th>Modo</th>
+            <th>Fuente</th>
+            <th>Abiertas</th>
+            <th>Exposición</th>
+            <th>P&amp;L</th>
+          </tr>
+        </thead>
+        <tbody id="bots-body">
+          <tr><td colspan="8">Esperando datos del bot…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid-2">
+    <article class="panel">
+      <div class="panel-head">
+        <h2>Feed en vivo</h2>
+        <p>Tokens detectados y decisión de compra u omisión.</p>
+      </div>
+      <div class="table-wrap tall">
+        <table>
+          <thead>
+            <tr>
+              <th>Hora</th>
+              <th>Token</th>
+              <th>Decisión</th>
+              <th>Motivo</th>
+              <th>MCap SOL</th>
+            </tr>
+          </thead>
+          <tbody id="feed-body">
+            <tr><td colspan="5">Aún no hay eventos.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel">
+      <div class="panel-head">
+        <h2>Posiciones abiertas</h2>
+        <p>P&amp;L no realizado según la curva de enlace.</p>
+      </div>
+      <div class="table-wrap tall">
+        <table>
+          <thead>
+            <tr>
+              <th>Token</th>
+              <th>Entrada</th>
+              <th>Valor</th>
+              <th>P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody id="positions-body">
+            <tr><td colspan="4">No hay posiciones abiertas.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Historial de operaciones cerradas</h2>
+      <p>Take-profit, stop-loss o tiempo máximo.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Cierre</th>
+            <th>Token</th>
+            <th>Motivo</th>
+            <th>Entrada</th>
+            <th>Salida</th>
+            <th>P&amp;L</th>
+          </tr>
+        </thead>
+        <tbody id="trades-body">
+          <tr><td colspan="6">Todavía no hay operaciones cerradas.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <p>El panel se actualiza solo cada 1,5 segundos. Ábrelo en <code>http://127.0.0.1:8787</code> mientras el bot está en marcha.</p>
+  </footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>

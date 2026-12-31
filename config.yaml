@@ -1,0 +1,57 @@
+# DRY_RUN is ON by default. Real trades happen only if you set dry_run: false
+# AND provide SOLANA_PRIVATE_KEY in the environment / .env file.
+dry_run: true
+
+bot:
+  id: pumpfun-launch-1
+  name: Cazador de lanzamientos
+  strategy: launch_sniper
+
+source:
+  # pumpportal | solana_logs | replay
+  kind: pumpportal
+  pumpportal_ws_url: wss://pumpportal.fun/api/data
+  rpc_url: https://solana-rpc.publicnode.com
+  rpc_ws_url: wss://solana-rpc.publicnode.com
+  replay_path: data/sample_new_tokens.jsonl
+  replay_delay_seconds: 0.15
+  reconnect_seconds: 3
+
+filters:
+  min_market_cap_sol: 27.9
+  max_market_cap_sol: 80
+  min_virtual_sol_reserves: 30.0
+  min_initial_buy_sol: 0.0
+  max_initial_buy_sol: 8.0
+  skip_mayhem_mode: false
+  creator_blocklist: []
+  name_keywords_include: []
+  name_keywords_exclude: []
+  symbol_keywords_include: []
+  symbol_keywords_exclude: []
+
+trading:
+  buy_amount_sol: 0.01
+  max_open_positions: 3
+  max_total_exposure_sol: 0.03
+  take_profit_pct: 25
+  stop_loss_pct: 15
+  max_hold_seconds: 90
+  slippage_pct: 15
+  priority_fee_sol: 0.00005
+  poll_interval_seconds: 2.0
+  pool: pump
+  skip_preflight: true
+  close_positions_on_shutdown: false
+
+dashboard:
+  enabled: true
+  host: 127.0.0.1
+  port: 8787
+
+history:
+  sqlite_path: data/trades.sqlite
+
+logging:
+  level: INFO
+  file: logs/bot.log
