@@ -59,6 +59,9 @@ class Fill:
     signature: str
     dry_run: bool
     ts: str = field(default_factory=iso_now)
+    estimated: bool = False
+    fee_sol: float = 0.0
+    platform_fee_sol: float = 0.0
 
 
 @dataclass
@@ -94,6 +97,10 @@ class Position:
     unrealized_pnl_sol: float = 0.0
     unrealized_pnl_pct: float = 0.0
     status: str = "open"
+    # In-memory sell-retry state (not persisted in SQLite).
+    sell_attempts: int = 0
+    next_sell_after: str = ""
+    last_sell_error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

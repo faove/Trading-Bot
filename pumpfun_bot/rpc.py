@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any
 
 import aiohttp
@@ -9,6 +11,14 @@ import aiohttp
 
 class RpcError(Exception):
     pass
+
+
+class ConfirmationTimeoutError(RpcError):
+    """Transaction was not confirmed before the deadline."""
+
+
+class TransactionFailedError(RpcError):
+    """Transaction landed but failed on-chain."""
 
 
 class SolanaRpc:
@@ -77,3 +87,99 @@ class SolanaRpc:
         if not result:
             raise RpcError("empty sendTransaction result")
         return str(result)
+
+    async def get_signature_status(self, signature: str) -> dict[str, Any] | None:
+        result = await self.call(
+            "getSignatureStatuses",
+            [[signature], {"searchTransactionHistory": True}],
+        )
+        values = (result or {}).get("value") or []
+        if not values:
+            return None
+        status = values[0]
+        return dict(status) if isinstance(status, dict) else None
+
+    async def confirm_transaction(
+        self,
+        signature: str,
+        *,
+        commitment: str = "confirmed",
+        timeout_seconds: float = 60.0,
+        poll_interval_seconds: float = 1.5,
+    ) -> dict[str, Any]:
+        """Wait until the signature reaches commitment or raise."""
+        wanted = commitment if commitment in {"processed", "confirmed", "finalized"} else "confirmed"
+        rank = {"processed": 1, "confirmed": 2, "finalized": 3}
+        need = rank[wanted]
+        deadline = time.monotonic() + max(float(timeout_seconds), 1.0)
+        last: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            status = await self.get_signature_status(signature)
+            if status is not None:
+                last = status
+                err = status.get("err")
+                if err is not None:
+                    raise TransactionFailedError(
+                        f"transaction {signature} failed on-chain: {err}"
+                    )
+                conf = str(status.get("confirmationStatus") or "")
+                if conf in rank and rank[conf] >= need:
+                    return status
+                # Older nodes may only expose confirmations / slot once landed.
+                if status.get("confirmations") is not None or status.get("slot") is not None:
+                    if wanted != "finalized":
+                        return status
+            await asyncio.sleep(max(float(poll_interval_seconds), 0.2))
+        raise ConfirmationTimeoutError(
+            f"transaction {signature} not {wanted} within {timeout_seconds:.0f}s"
+            + (f" (last={last})" if last else "")
+        )
+
+    async def get_transaction(
+        self,
+        signature: str,
+        *,
+        commitment: str = "confirmed",
+    ) -> dict[str, Any] | None:
+        result = await self.call(
+            "getTransaction",
+            [
+                signature,
+                {
+                    "encoding": "jsonParsed",
+                    "commitment": commitment,
+                    "maxSupportedTransactionVersion": 0,
+                },
+            ],
+        )
+        return dict(result) if isinstance(result, dict) else None
+
+    async def get_token_balance_ui(self, owner: str, mint: str) -> float | None:
+        """Return UI token amount for owner+mint, or None if no account."""
+        result = await self.call(
+            "getTokenAccountsByOwner",
+            [
+                owner,
+                {"mint": mint},
+                {"encoding": "jsonParsed", "commitment": "confirmed"},
+            ],
+        )
+        values = (result or {}).get("value") or []
+        total = 0.0
+        found = False
+        for entry in values:
+            try:
+                info = (
+                    ((entry.get("account") or {}).get("data") or {}).get("parsed") or {}
+                ).get("info") or {}
+                token_amount = info.get("tokenAmount") or {}
+                ui = token_amount.get("uiAmount")
+                if ui is None:
+                    ui = float(token_amount.get("uiAmountString") or 0.0)
+                total += float(ui or 0.0)
+                found = True
+            except (TypeError, ValueError, AttributeError):
+                continue
+        if not found:
+            return None
+        return total

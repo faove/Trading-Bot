@@ -155,6 +155,8 @@ th { color: var(--muted); font-weight: 600; }
 }
 .tag-buy { background: #173526; color: var(--green); }
 .tag-skip { background: #2a3138; color: var(--muted); }
+.tag-fail { background: #3a1b22; color: var(--red); }
+.tag-warn { background: #3a3218; color: #e6c35c; }
 
 footer { padding: 20px 0 32px; color: var(--muted); font-size: 13px; }
 code { color: var(--blue); }

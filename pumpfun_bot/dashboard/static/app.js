@@ -79,27 +79,52 @@ function renderBots(bots, solPrice) {
   `).join("");
 }
 
+function feedActionLabel(action) {
+  switch (action) {
+    case "buy":
+      return { text: "COMPRA", className: "tag-buy" };
+    case "buy_fail":
+      return { text: "COMPRA FALLIDA", className: "tag-fail" };
+    case "sell_fail":
+      return { text: "VENTA FALLIDA", className: "tag-fail" };
+    case "reconcile":
+      return { text: "RECONCILIA", className: "tag-warn" };
+    default:
+      return { text: "OMITE", className: "tag-skip" };
+  }
+}
+
+function sellStatusLabel(position) {
+  if (!position.last_sell_error) return "—";
+  const attempts = Number(position.sell_attempts || 0);
+  const retry = position.next_sell_after ? fmtTime(position.next_sell_after) : "—";
+  return `Reintento #${attempts} · ${retry}<br><small>${position.last_sell_error}</small>`;
+}
+
 function renderFeed(feed) {
   const body = document.getElementById("feed-body");
   if (!feed.length) {
     body.innerHTML = `<tr><td colspan="5">Aún no hay eventos.</td></tr>`;
     return;
   }
-  body.innerHTML = feed.map((item) => `
+  body.innerHTML = feed.map((item) => {
+    const label = feedActionLabel(item.action);
+    return `
     <tr>
       <td>${fmtTime(item.ts)}</td>
       <td>${item.symbol || "?"} · ${item.name || ""}<br><small>${shortMint(item.mint)}</small></td>
-      <td><span class="tag ${item.action === "buy" ? "tag-buy" : "tag-skip"}">${item.action === "buy" ? "COMPRA" : "OMITE"}</span></td>
+      <td><span class="tag ${label.className}">${label.text}</span></td>
       <td>${item.reason || "—"}</td>
       <td>${Number(item.market_cap_sol || 0).toFixed(3)}</td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
 }
 
 function renderPositions(positions, solPrice) {
   const body = document.getElementById("positions-body");
   if (!positions.length) {
-    body.innerHTML = `<tr><td colspan="4">No hay posiciones abiertas.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="5">No hay posiciones abiertas.</td></tr>`;
     return;
   }
   const selected = (window.chartStateSelectedId && window.chartStateSelectedId()) || "";
@@ -109,6 +134,7 @@ function renderPositions(positions, solPrice) {
       <td>${fmtSolWithUsdt(position.entry_sol, solPrice)}</td>
       <td>${fmtSolWithUsdt(position.current_value_sol, solPrice)}</td>
       <td class="${pnlClass(position.unrealized_pnl_sol)}">${fmtSolWithUsdt(position.unrealized_pnl_sol, solPrice, { signed: true })} (${Number(position.unrealized_pnl_pct || 0).toFixed(2)}%)</td>
+      <td class="${position.last_sell_error ? "neg" : ""}">${sellStatusLabel(position)}</td>
     </tr>
   `).join("");
   body.querySelectorAll("tr.selectable").forEach((row) => {

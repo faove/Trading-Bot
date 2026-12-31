@@ -11,6 +11,7 @@ from solders.transaction import VersionedTransaction
 from pumpfun_bot.config import TradingConfig
 from pumpfun_bot.curve import simulate_buy_tokens, simulate_sell_sol
 from pumpfun_bot.execution.base import Executor
+from pumpfun_bot.execution.tx_amounts import parse_confirmed_trade
 from pumpfun_bot.models import CurveQuote, Fill, NewToken, Position
 from pumpfun_bot.rpc import SolanaRpc
 
@@ -43,22 +44,20 @@ class LiveExecutor(Executor):
             denominated_in_sol=True,
         )
         signature = await self._sign_and_send(raw)
-        tokens_out = 0.0
-        price = 0.0
+        await self._await_confirmation(signature)
+        tokens_est = 0.0
         if quote is not None:
-            tokens_out, price = simulate_buy_tokens(
+            tokens_est, _price = simulate_buy_tokens(
                 quote.virtual_sol_reserves,
                 quote.virtual_token_reserves,
                 amount_sol,
             )
-        return Fill(
+        return await self._fill_from_chain(
+            signature=signature,
             mint=token.mint,
             side="buy",
-            amount_sol=amount_sol,
-            token_amount=tokens_out,
-            price_sol=price,
-            signature=signature,
-            dry_run=False,
+            fallback_sol=amount_sol,
+            fallback_tokens=tokens_est,
         )
 
     async def sell(self, position: Position, quote: CurveQuote | None) -> Fill:
@@ -69,22 +68,89 @@ class LiveExecutor(Executor):
             denominated_in_sol=False,
         )
         signature = await self._sign_and_send(raw)
-        exit_sol = position.current_value_sol
+        await self._await_confirmation(signature)
+        exit_est = position.current_value_sol or position.entry_sol
         if quote is not None:
-            exit_sol = simulate_sell_sol(
+            exit_est = simulate_sell_sol(
                 quote.virtual_sol_reserves,
                 quote.virtual_token_reserves,
                 position.token_amount,
             )
-        price = (exit_sol / position.token_amount) if position.token_amount else 0.0
-        return Fill(
+        return await self._fill_from_chain(
+            signature=signature,
             mint=position.mint,
             side="sell",
-            amount_sol=exit_sol,
-            token_amount=position.token_amount,
-            price_sol=price,
+            fallback_sol=exit_est,
+            fallback_tokens=position.token_amount,
+        )
+
+    async def _await_confirmation(self, signature: str) -> None:
+        await self.rpc.confirm_transaction(
+            signature,
+            commitment=self.trading.confirm_commitment,
+            timeout_seconds=self.trading.confirm_timeout_seconds,
+            poll_interval_seconds=self.trading.confirm_poll_seconds,
+        )
+
+    async def _fill_from_chain(
+        self,
+        *,
+        signature: str,
+        mint: str,
+        side: str,
+        fallback_sol: float,
+        fallback_tokens: float,
+    ) -> Fill:
+        tx = None
+        try:
+            tx = await self.rpc.get_transaction(
+                signature,
+                commitment=self.trading.confirm_commitment,
+            )
+        except Exception as exc:
+            logger.warning(
+                "No se pudo leer la transacción confirmada %s: %s. Usando estimación.",
+                signature,
+                exc,
+            )
+        parsed = parse_confirmed_trade(
+            tx,
+            wallet=self.public_key,
+            mint=mint,
+            side=side,
+            fallback_sol=fallback_sol,
+            fallback_tokens=fallback_tokens,
+        )
+        if parsed.estimated:
+            logger.warning(
+                "Montos %s de %s marcados como estimación (firma=%s).",
+                side,
+                mint,
+                signature,
+            )
+        else:
+            logger.info(
+                "Montos on-chain %s %s: sol=%.6f tokens=%.6f fee=%.6f "
+                "pumpportal≈%.6f firma=%s",
+                side,
+                mint,
+                parsed.amount_sol,
+                parsed.token_amount,
+                parsed.fee_sol,
+                parsed.platform_fee_sol,
+                signature,
+            )
+        return Fill(
+            mint=mint,
+            side=side,
+            amount_sol=parsed.amount_sol,
+            token_amount=parsed.token_amount,
+            price_sol=parsed.price_sol,
             signature=signature,
             dry_run=False,
+            estimated=parsed.estimated,
+            fee_sol=parsed.fee_sol,
+            platform_fee_sol=parsed.platform_fee_sol,
         )
 
     async def _request_transaction(

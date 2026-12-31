@@ -18,7 +18,7 @@ from pumpfun_bot.execution.dry_run import DryRunExecutor
 from pumpfun_bot.execution.live import LiveExecutor
 from pumpfun_bot.exits import evaluate_exit, pnl_pct
 from pumpfun_bot.history import TradeHistory, resolve_sqlite_path
-from pumpfun_bot.models import ClosedTrade, Fill, NewToken, Position, iso_now
+from pumpfun_bot.models import ClosedTrade, FeedItem, NewToken, Position, iso_now, utc_now
 from pumpfun_bot.pricing import CurvePricer
 from pumpfun_bot.risk import current_exposure_sol
 from pumpfun_bot.rpc import SolanaRpc
@@ -88,6 +88,8 @@ class TradingEngine:
 
         await self._setup_runtime()
         self._restore_positions()
+        if not self.config.dry_run and self.config.trading.reconcile_wallet_on_start:
+            await self._reconcile_live_positions()
         self._refresh_dashboard()
 
         if self.config.dashboard.enabled and self.dashboard is None:
@@ -191,12 +193,18 @@ class TradingEngine:
         try:
             fill = await self.executor.buy(token, amount_sol, quote)
         except Exception as exc:
+            reason = str(exc)
             logger.error(
                 messages.BUY_FAIL.format(
                     symbol=token.symbol or "?",
                     mint=token.mint,
-                    reason=str(exc),
+                    reason=reason,
                 )
+            )
+            self._record_action_feed(
+                token=token,
+                action="buy_fail",
+                reason=reason,
             )
             return
 
@@ -235,6 +243,7 @@ class TradingEngine:
                     symbol=token.symbol or "?",
                     mint=token.mint,
                     signature=fill.signature,
+                    estimated=fill.estimated,
                 )
             )
 
@@ -273,6 +282,8 @@ class TradingEngine:
                 )
                 position.unrealized_pnl_sol = value - position.entry_sol
                 position.unrealized_pnl_pct = pnl_pct(position.entry_sol, value)
+            if self._sell_in_backoff(position, now):
+                continue
             signal = evaluate_exit(
                 position,
                 position.current_value_sol or position.entry_sol,
@@ -280,22 +291,66 @@ class TradingEngine:
                 self.config.trading,
                 curve_complete=bool(quote.complete) if quote is not None else False,
             )
-            if signal.should_exit:
-                await self._close_position(position, signal.reason, quote)
+            # Keep retrying a previously failed live sell once backoff expires.
+            pending_sell_retry = position.sell_attempts > 0 and bool(position.last_sell_error)
+            if signal.should_exit or pending_sell_retry:
+                exit_reason = signal.reason if signal.should_exit else "reintento_venta"
+                await self._close_position(position, exit_reason, quote)
         self._refresh_dashboard()
+
+    def _sell_in_backoff(self, position: Position, now: datetime) -> bool:
+        if not position.next_sell_after:
+            return False
+        try:
+            text = position.next_sell_after.replace("Z", "+00:00")
+            ready_at = datetime.fromisoformat(text)
+            if ready_at.tzinfo is None:
+                ready_at = ready_at.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return False
+        return now < ready_at
+
+    def _schedule_sell_retry(self, position: Position, reason: str) -> None:
+        position.sell_attempts = int(position.sell_attempts or 0) + 1
+        position.last_sell_error = reason
+        base = max(float(self.config.trading.sell_retry_base_seconds), 1.0)
+        cap = max(float(self.config.trading.sell_retry_max_seconds), base)
+        delay = min(cap, base * (2 ** max(position.sell_attempts - 1, 0)))
+        ready = utc_now().timestamp() + delay
+        position.next_sell_after = datetime.fromtimestamp(ready, tz=timezone.utc).isoformat()
+        logger.error(
+            messages.SELL_RETRY.format(
+                symbol=position.symbol or "?",
+                mint=position.mint,
+                retry_in=delay,
+                attempt=position.sell_attempts,
+                reason=reason,
+            )
+        )
+        self._record_position_feed(
+            position,
+            action="sell_fail",
+            reason=f"reintento en {delay:.0f}s: {reason}",
+        )
 
     async def _close_position(self, position: Position, reason: str, quote) -> None:
         try:
             fill = await self.executor.sell(position, quote)
         except Exception as exc:
+            fail_reason = str(exc)
             logger.error(
                 messages.SELL_FAIL.format(
                     symbol=position.symbol or "?",
                     mint=position.mint,
-                    reason=str(exc),
+                    reason=fail_reason,
                 )
             )
+            # Never mark closed / stop watching when the live sell did not confirm.
+            self._schedule_sell_retry(position, fail_reason)
             return
+        position.sell_attempts = 0
+        position.next_sell_after = ""
+        position.last_sell_error = ""
         pnl_sol = fill.amount_sol - position.entry_sol
         pnl_percent = pnl_pct(position.entry_sol, fill.amount_sol)
         trade = ClosedTrade(
@@ -306,7 +361,7 @@ class TradingEngine:
             symbol=position.symbol,
             entry_sol=position.entry_sol,
             exit_sol=fill.amount_sol,
-            token_amount=position.token_amount,
+            token_amount=fill.token_amount or position.token_amount,
             pnl_sol=pnl_sol,
             pnl_pct=pnl_percent,
             exit_reason=reason,
@@ -341,6 +396,7 @@ class TradingEngine:
                     signature=fill.signature,
                     pnl_sol=pnl_sol,
                     pnl_pct=pnl_percent,
+                    estimated=fill.estimated,
                 )
             )
 
@@ -411,8 +467,6 @@ class TradingEngine:
         for row in reversed(
             self.history.recent_decisions(dry_run=mode, bot_id=self.config.bot.id)
         ):
-            from pumpfun_bot.models import FeedItem
-
             self.state.add_feed(
                 FeedItem(
                     ts=row["ts"],
@@ -428,6 +482,114 @@ class TradingEngine:
                     dry_run=bool(row["dry_run"]),
                 )
             )
+
+    def _record_action_feed(self, *, token: NewToken, action: str, reason: str) -> None:
+        item = FeedItem(
+            ts=iso_now(),
+            bot_id=self.config.bot.id,
+            mint=token.mint,
+            name=token.name,
+            symbol=token.symbol,
+            creator=token.creator,
+            action=action,
+            reason=reason,
+            market_cap_sol=token.market_cap_sol,
+            initial_buy_sol=token.initial_buy_sol,
+            dry_run=self.config.dry_run,
+        )
+        self.history.record_feed(item)
+        self.state.add_feed(item)
+
+    def _record_position_feed(self, position: Position, *, action: str, reason: str) -> None:
+        item = FeedItem(
+            ts=iso_now(),
+            bot_id=position.bot_id,
+            mint=position.mint,
+            name=position.name,
+            symbol=position.symbol,
+            creator=position.creator,
+            action=action,
+            reason=reason,
+            market_cap_sol=0.0,
+            initial_buy_sol=0.0,
+            dry_run=position.dry_run,
+        )
+        self.history.record_feed(item)
+        self.state.add_feed(item)
+
+    async def _reconcile_live_positions(self) -> None:
+        """Align restored live positions with wallet token balances."""
+        if self.config.dry_run or self._rpc is None or self.executor is None:
+            return
+        wallet = getattr(self.executor, "public_key", None)
+        if not wallet:
+            return
+        for position in list(self.positions.values()):
+            if position.dry_run:
+                continue
+            try:
+                balance = await self._rpc.get_token_balance_ui(str(wallet), position.mint)
+            except Exception as exc:
+                logger.warning(
+                    "No se pudo reconciliar %s (%s): %s",
+                    position.symbol or "?",
+                    position.mint,
+                    exc,
+                )
+                continue
+            if balance is None or balance <= 0:
+                logger.warning(
+                    messages.RECONCILE_ZERO.format(
+                        symbol=position.symbol or "?",
+                        mint=position.mint,
+                    )
+                )
+                self._record_position_feed(
+                    position,
+                    action="reconcile",
+                    reason="saldo on-chain 0; posición local cerrada sin venta",
+                )
+                closed = ClosedTrade(
+                    position_id=position.position_id,
+                    bot_id=position.bot_id,
+                    mint=position.mint,
+                    name=position.name,
+                    symbol=position.symbol,
+                    entry_sol=position.entry_sol,
+                    exit_sol=0.0,
+                    token_amount=position.token_amount,
+                    pnl_sol=-position.entry_sol,
+                    pnl_pct=-100.0,
+                    exit_reason="reconcile_sin_saldo",
+                    opened_at=position.opened_at,
+                    closed_at=iso_now(),
+                    dry_run=False,
+                    buy_signature=position.buy_signature,
+                    sell_signature="",
+                )
+                self.history.record_closed_trade(closed)
+                self.state.add_trade(closed)
+                self.state.append_pnl_point(closed.closed_at, closed.pnl_sol)
+                self.positions.pop(position.position_id, None)
+                continue
+            # Ignore tiny rounding differences from UI amount precision.
+            if abs(balance - position.token_amount) / max(position.token_amount, 1e-12) > 0.02:
+                logger.info(
+                    messages.RECONCILE_UPDATE.format(
+                        symbol=position.symbol or "?",
+                        mint=position.mint,
+                        token_amount=balance,
+                    )
+                )
+                position.token_amount = float(balance)
+                if position.token_amount > 0 and position.entry_sol:
+                    position.entry_price_sol = position.entry_sol / position.token_amount
+                self.history.upsert_position(position)
+                self._record_position_feed(
+                    position,
+                    action="reconcile",
+                    reason=f"saldo ajustado a {balance:.6f} tokens",
+                )
 
     def _register_bot(self, status: str) -> None:
         self.state.register_bot(

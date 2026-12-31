@@ -42,3 +42,6 @@ def test_repo_config_keeps_dry_run_on():
     cfg = load_config(Path("config.yaml"), env_file=None)
     assert cfg.dry_run is True
     assert cfg.dashboard.host == "127.0.0.1"
+    assert cfg.trading.skip_preflight is False
+    assert cfg.trading.confirm_commitment == "confirmed"
+    assert cfg.trading.reconcile_wallet_on_start is True
