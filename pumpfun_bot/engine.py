@@ -1,0 +1,476 @@
+"""Main bot loop: watch launches, decide, simulate or trade, and manage exits."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from datetime import datetime, timezone
+
+import aiohttp
+
+from pumpfun_bot import messages
+from pumpfun_bot.config import AppConfig
+from pumpfun_bot.curve import simulate_sell_sol
+from pumpfun_bot.dashboard.server import DashboardServer
+from pumpfun_bot.dashboard_state import DashboardState
+from pumpfun_bot.execution.dry_run import DryRunExecutor
+from pumpfun_bot.execution.live import LiveExecutor
+from pumpfun_bot.exits import evaluate_exit, pnl_pct
+from pumpfun_bot.history import TradeHistory
+from pumpfun_bot.models import ClosedTrade, Fill, NewToken, Position, iso_now
+from pumpfun_bot.pricing import CurvePricer
+from pumpfun_bot.risk import current_exposure_sol
+from pumpfun_bot.rpc import SolanaRpc
+from pumpfun_bot.secrets import SecretError, load_trading_keypair
+from pumpfun_bot.sources.pumpportal import PumpPortalSource
+from pumpfun_bot.sources.replay import ReplaySource
+from pumpfun_bot.sources.solana_logs import SolanaLogsSource
+from pumpfun_bot.strategies import build_strategy
+from pumpfun_bot.strategies.base import StrategyContext
+
+logger = logging.getLogger(__name__)
+
+
+class TradingEngine:
+    def __init__(
+        self,
+        config: AppConfig,
+        state: DashboardState | None = None,
+        history: TradeHistory | None = None,
+        pricer: CurvePricer | None = None,
+        executor=None,
+        source=None,
+    ) -> None:
+        self.config = config
+        self.state = state or DashboardState()
+        self.history = history or TradeHistory(config.history.sqlite_path)
+        self.strategy = build_strategy(config.bot.strategy)
+        self.positions: dict[str, Position] = {}
+        self._stop = asyncio.Event()
+        self._session: aiohttp.ClientSession | None = None
+        self._rpc: SolanaRpc | None = None
+        self.pricer = pricer
+        self.executor = executor
+        self.source = source
+        self.dashboard: DashboardServer | None = None
+        self._owns_history = history is None
+        self.started_at = iso_now()
+
+    def request_stop(self) -> None:
+        self._stop.set()
+        source = self.source
+        if source is not None and hasattr(source, "stop"):
+            source.stop()
+
+    async def run(self, duration_seconds: float | None = None) -> None:
+        self._register_bot(status="arrancando")
+        logger.info(
+            messages.STARTING.format(
+                bot_name=self.config.bot.name,
+                bot_id=self.config.bot.id,
+                strategy=self.config.bot.strategy,
+            )
+        )
+        if self.config.dry_run:
+            logger.info(messages.DRY_RUN_ON)
+        else:
+            logger.warning(messages.DRY_RUN_OFF)
+
+        await self._setup_runtime()
+        self._restore_positions()
+        self._refresh_dashboard()
+
+        if self.config.dashboard.enabled and self.dashboard is None:
+            self.dashboard = DashboardServer(
+                self.state,
+                self.config.dashboard.host,
+                self.config.dashboard.port,
+            )
+            await self.dashboard.start()
+            logger.info(messages.DASHBOARD_READY.format(url=self.dashboard.url))
+            if self.config.dashboard.host not in {"127.0.0.1", "localhost", "::1"}:
+                logger.warning(
+                    messages.DASHBOARD_PUBLIC_WARN.format(host=self.config.dashboard.host)
+                )
+
+        self._register_bot(status="en_ejecucion")
+        self._refresh_dashboard()
+        monitor = asyncio.create_task(self._monitor_positions(), name="position-monitor")
+        stopper = None
+        if duration_seconds and duration_seconds > 0:
+            stopper = asyncio.create_task(self._stop_after(duration_seconds), name="duration-stop")
+
+        event_iter = self.source.events()
+        pending_next: asyncio.Task | None = asyncio.create_task(event_iter.__anext__())
+        source_exhausted = False
+        try:
+            while not self._stop.is_set():
+                if source_exhausted or pending_next is None:
+                    # Keep the monitor and dashboard alive after a finite replay.
+                    await asyncio.sleep(0.2)
+                    continue
+                done, _pending = await asyncio.wait({pending_next}, timeout=0.4)
+                if pending_next not in done:
+                    continue
+                try:
+                    token = pending_next.result()
+                except StopAsyncIteration:
+                    source_exhausted = True
+                    pending_next = None
+                    continue
+                await self.handle_token(token)
+                pending_next = asyncio.create_task(event_iter.__anext__())
+        finally:
+            if pending_next is not None and not pending_next.done():
+                pending_next.cancel()
+                await asyncio.gather(pending_next, return_exceptions=True)
+            await event_iter.aclose()
+            self.request_stop()
+            monitor.cancel()
+            if stopper is not None:
+                stopper.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+            if stopper is not None:
+                await asyncio.gather(stopper, return_exceptions=True)
+            await self._shutdown()
+
+    async def handle_token(self, token: NewToken) -> None:
+        logger.info(
+            messages.TOKEN_DETECTED.format(
+                name=token.name or "?",
+                symbol=token.symbol or "?",
+                mint=token.mint,
+                creator=token.creator or "?",
+                market_cap_sol=token.market_cap_sol,
+                initial_buy_sol=token.initial_buy_sol,
+            )
+        )
+        context = StrategyContext(
+            config=self.config,
+            open_positions=list(self.positions.values()),
+        )
+        decision = self.strategy.decide(token, context)
+        feed_item = self.history.record_decision(self.config.bot.id, decision, self.config.dry_run)
+        self.state.add_feed(feed_item)
+
+        if decision.action != "buy":
+            logger.info(
+                messages.SKIP.format(
+                    symbol=token.symbol or "?",
+                    mint=token.mint,
+                    reason=decision.reason,
+                )
+            )
+            self._refresh_dashboard()
+            return
+
+        await self._open_position(token, decision.amount_sol)
+        self._refresh_dashboard()
+
+    async def _open_position(self, token: NewToken, amount_sol: float) -> None:
+        quote = None
+        if self.pricer is not None:
+            try:
+                quote = await self.pricer.quote_token(token)
+            except Exception as exc:
+                logger.warning(messages.PRICE_FAIL.format(mint=token.mint, reason=str(exc)))
+        try:
+            fill = await self.executor.buy(token, amount_sol, quote)
+        except Exception as exc:
+            logger.error(
+                messages.BUY_FAIL.format(
+                    symbol=token.symbol or "?",
+                    mint=token.mint,
+                    reason=str(exc),
+                )
+            )
+            return
+
+        position = Position(
+            position_id=uuid.uuid4().hex,
+            bot_id=self.config.bot.id,
+            mint=token.mint,
+            name=token.name,
+            symbol=token.symbol,
+            creator=token.creator,
+            entry_sol=fill.amount_sol,
+            token_amount=fill.token_amount,
+            entry_price_sol=fill.price_sol,
+            opened_at=fill.ts,
+            dry_run=fill.dry_run,
+            buy_signature=fill.signature,
+            current_price_sol=fill.price_sol,
+            current_value_sol=fill.amount_sol,
+        )
+        self.positions[position.position_id] = position
+        self.history.record_fill(self.config.bot.id, position.position_id, fill)
+        self.history.upsert_position(position)
+        if fill.dry_run:
+            logger.info(
+                messages.BUY_SIM.format(
+                    amount_sol=fill.amount_sol,
+                    symbol=token.symbol or "?",
+                    mint=token.mint,
+                    token_amount=fill.token_amount,
+                )
+            )
+        else:
+            logger.info(
+                messages.BUY_LIVE.format(
+                    amount_sol=fill.amount_sol,
+                    symbol=token.symbol or "?",
+                    mint=token.mint,
+                    signature=fill.signature,
+                )
+            )
+
+    async def _monitor_positions(self) -> None:
+        interval = max(self.config.trading.poll_interval_seconds, 0.2)
+        while not self._stop.is_set():
+            try:
+                await self._mark_and_exit()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Error al vigilar posiciones: %s", exc)
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                continue
+
+    async def _mark_and_exit(self) -> None:
+        now = datetime.now(timezone.utc)
+        for position in list(self.positions.values()):
+            quote = None
+            if self.pricer is not None:
+                try:
+                    quote = await self.pricer.quote_mint(position.mint)
+                except Exception as exc:
+                    logger.warning(messages.PRICE_FAIL.format(mint=position.mint, reason=str(exc)))
+            if quote is not None:
+                value = simulate_sell_sol(
+                    quote.virtual_sol_reserves,
+                    quote.virtual_token_reserves,
+                    position.token_amount,
+                )
+                position.current_value_sol = value
+                position.current_price_sol = (
+                    value / position.token_amount if position.token_amount else 0.0
+                )
+                position.unrealized_pnl_sol = value - position.entry_sol
+                position.unrealized_pnl_pct = pnl_pct(position.entry_sol, value)
+            signal = evaluate_exit(
+                position,
+                position.current_value_sol or position.entry_sol,
+                now,
+                self.config.trading,
+                curve_complete=bool(quote.complete) if quote is not None else False,
+            )
+            if signal.should_exit:
+                await self._close_position(position, signal.reason, quote)
+        self._refresh_dashboard()
+
+    async def _close_position(self, position: Position, reason: str, quote) -> None:
+        try:
+            fill = await self.executor.sell(position, quote)
+        except Exception as exc:
+            logger.error(
+                messages.SELL_FAIL.format(
+                    symbol=position.symbol or "?",
+                    mint=position.mint,
+                    reason=str(exc),
+                )
+            )
+            return
+        pnl_sol = fill.amount_sol - position.entry_sol
+        pnl_percent = pnl_pct(position.entry_sol, fill.amount_sol)
+        trade = ClosedTrade(
+            position_id=position.position_id,
+            bot_id=position.bot_id,
+            mint=position.mint,
+            name=position.name,
+            symbol=position.symbol,
+            entry_sol=position.entry_sol,
+            exit_sol=fill.amount_sol,
+            token_amount=position.token_amount,
+            pnl_sol=pnl_sol,
+            pnl_pct=pnl_percent,
+            exit_reason=reason,
+            opened_at=position.opened_at,
+            closed_at=fill.ts,
+            dry_run=fill.dry_run,
+            buy_signature=position.buy_signature,
+            sell_signature=fill.signature,
+        )
+        self.history.record_fill(self.config.bot.id, position.position_id, fill)
+        self.history.record_closed_trade(trade)
+        self.state.add_trade(trade)
+        self.positions.pop(position.position_id, None)
+        if fill.dry_run:
+            logger.info(
+                messages.SELL_SIM.format(
+                    symbol=position.symbol or "?",
+                    mint=position.mint,
+                    reason=reason,
+                    exit_sol=fill.amount_sol,
+                    pnl_sol=pnl_sol,
+                    pnl_pct=pnl_percent,
+                )
+            )
+        else:
+            logger.info(
+                messages.SELL_LIVE.format(
+                    symbol=position.symbol or "?",
+                    mint=position.mint,
+                    reason=reason,
+                    signature=fill.signature,
+                    pnl_sol=pnl_sol,
+                    pnl_pct=pnl_percent,
+                )
+            )
+
+    async def _setup_runtime(self) -> None:
+        if self._session is None:
+            self._session = aiohttp.ClientSession()
+        if self._rpc is None:
+            self._rpc = SolanaRpc(self.config.source.rpc_url, session=self._session)
+        if self.pricer is None:
+            self.pricer = CurvePricer(self._rpc)
+        if self.executor is None:
+            if self.config.dry_run:
+                self.executor = DryRunExecutor()
+            else:
+                try:
+                    keypair = load_trading_keypair()
+                except SecretError as exc:
+                    if "missing" in str(exc):
+                        raise SystemExit(messages.KEY_MISSING) from exc
+                    raise SystemExit(messages.KEY_INVALID) from exc
+                logger.info(messages.KEY_LOADED)
+                logger.info(messages.LIVE_WALLET.format(pubkey=str(keypair.pubkey())))
+                self.executor = LiveExecutor(
+                    keypair=keypair,
+                    rpc=self._rpc,
+                    trading=self.config.trading,
+                    session=self._session,
+                )
+        if self.source is None:
+            self.source = self._build_source()
+
+    def _build_source(self):
+        kind = self.config.source.kind
+        if kind == "replay":
+            return ReplaySource(
+                self.config.source.replay_path,
+                delay_seconds=self.config.source.replay_delay_seconds,
+            )
+        if kind == "solana_logs":
+            return SolanaLogsSource(
+                self.config.source.rpc_ws_url,
+                reconnect_seconds=self.config.source.reconnect_seconds,
+            )
+        return PumpPortalSource(
+            self.config.source.pumpportal_ws_url,
+            reconnect_seconds=self.config.source.reconnect_seconds,
+        )
+
+    def _restore_positions(self) -> None:
+        restored = self.history.load_open_positions(self.config.bot.id)
+        for position in restored:
+            self.positions[position.position_id] = position
+        trades = self.history.recent_closed_trades()
+        self.state.load_trades(trades)
+        for row in reversed(self.history.recent_decisions()):
+            from pumpfun_bot.models import FeedItem
+
+            self.state.add_feed(
+                FeedItem(
+                    ts=row["ts"],
+                    bot_id=row["bot_id"],
+                    mint=row["mint"],
+                    name=row["name"] or "",
+                    symbol=row["symbol"] or "",
+                    creator=row["creator"] or "",
+                    action=row["action"],
+                    reason=row["reason"] or "",
+                    market_cap_sol=float(row["market_cap_sol"] or 0.0),
+                    initial_buy_sol=float(row["initial_buy_sol"] or 0.0),
+                    dry_run=bool(row["dry_run"]),
+                )
+            )
+
+    def _register_bot(self, status: str) -> None:
+        self.state.register_bot(
+            {
+                "id": self.config.bot.id,
+                "name": self.config.bot.name,
+                "strategy": self.config.bot.strategy,
+                "status": status,
+                "dry_run": self.config.dry_run,
+                "started_at": self.started_at,
+                "source": self.config.source.kind,
+                "buy_amount_sol": self.config.trading.buy_amount_sol,
+                "max_open_positions": self.config.trading.max_open_positions,
+                "max_total_exposure_sol": self.config.trading.max_total_exposure_sol,
+                "take_profit_pct": self.config.trading.take_profit_pct,
+                "stop_loss_pct": self.config.trading.stop_loss_pct,
+                "max_hold_seconds": self.config.trading.max_hold_seconds,
+                "open_positions": 0,
+                "exposure_sol": 0.0,
+                "realized_pnl_sol": 0.0,
+                "unrealized_pnl_sol": 0.0,
+                "total_pnl_sol": 0.0,
+            }
+        )
+
+    def _refresh_dashboard(self) -> None:
+        open_positions = list(self.positions.values())
+        realized = self.history.realized_pnl_sol(self.config.bot.id)
+        unrealized = sum(position.unrealized_pnl_sol for position in open_positions)
+        self.state.set_positions(open_positions)
+        self.state.update_bot(
+            self.config.bot.id,
+            status="detenido" if self._stop.is_set() else "en_ejecucion",
+            dry_run=self.config.dry_run,
+            open_positions=len(open_positions),
+            exposure_sol=current_exposure_sol(open_positions),
+            realized_pnl_sol=realized,
+            unrealized_pnl_sol=unrealized,
+            total_pnl_sol=realized + unrealized,
+            updated_at=iso_now(),
+        )
+
+    async def _stop_after(self, duration_seconds: float) -> None:
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=duration_seconds)
+        except asyncio.TimeoutError:
+            logger.info("Tiempo máximo de ejecución alcanzado. Cerrando el bot.")
+            self.request_stop()
+
+    async def _shutdown(self) -> None:
+        logger.info(messages.SHUTDOWN.format(open_positions=len(self.positions)))
+        if self.config.trading.close_positions_on_shutdown:
+            for position in list(self.positions.values()):
+                quote = None
+                if self.pricer is not None:
+                    try:
+                        quote = await self.pricer.quote_mint(position.mint)
+                    except Exception:
+                        quote = None
+                await self._close_position(position, "apagado", quote)
+        elif self.positions:
+            logger.info(messages.SHUTDOWN_KEEP)
+        self._refresh_dashboard()
+        self.state.update_bot(self.config.bot.id, status="detenido")
+        if self.dashboard is not None:
+            # Keep the process alive only while run() is active; stop with the bot.
+            await self.dashboard.stop()
+        if self._rpc is not None:
+            await self._rpc.close()
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
+        if self._owns_history:
+            self.history.close()
+        logger.info(messages.ENGINE_STOPPED)
