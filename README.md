@@ -109,6 +109,7 @@ El panel:
 - enseña el feed de tokens detectados y la decisión de compra u omisión
 - muestra posiciones abiertas con P&amp;L actual en SOL y el equivalente en USDT
 - muestra el historial cerrado y el P&amp;L total en SOL + USDT
+- grafica el **P&amp;L acumulado** (SOL o USDT) y el **precio** de la posición seleccionada, con líneas de entrada, take-profit y stop-loss
 - si el precio no se puede obtener, sigue mostrando SOL y marca USDT como no disponible
 - se actualiza solo cada 1,5 segundos
 
@@ -177,7 +178,7 @@ pumpfun_bot/
   sources/         # PumpPortal, logs de Solana, replay
   strategies/      # launch_sniper; añade más aquí
   execution/       # dry_run y live
-  dashboard/       # panel local en español
+  dashboard/       # panel local en español + gráficos Lightweight Charts
   engine.py        # bucle principal
   exits.py         # take-profit, stop-loss, tiempo
   filters.py

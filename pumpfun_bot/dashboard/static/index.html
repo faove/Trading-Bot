@@ -38,6 +38,42 @@
     </article>
   </section>
 
+  <section class="grid-2 charts-grid">
+    <article class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>P&amp;L acumulado</h2>
+          <p>Evolución en el tiempo según operaciones cerradas y P&amp;L abierto.</p>
+        </div>
+        <div class="chart-toggles">
+          <button type="button" id="pnl-unit-sol" class="btn btn-active">SOL</button>
+          <button type="button" id="pnl-unit-usdt" class="btn">USDT</button>
+        </div>
+      </div>
+      <div id="pnl-chart" class="chart-box" role="img" aria-label="Gráfico de P&amp;L acumulado"></div>
+      <p id="pnl-chart-empty" class="chart-empty">Aún no hay puntos de P&amp;L.</p>
+    </article>
+
+    <article class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Precio de la posición</h2>
+          <p>Línea o velas con entrada, take-profit y stop-loss.</p>
+        </div>
+        <div class="chart-toggles">
+          <select id="position-chart-select" aria-label="Posición a graficar">
+            <option value="">Sin posición</option>
+          </select>
+          <button type="button" id="price-mode-line" class="btn btn-active">Línea</button>
+          <button type="button" id="price-mode-candles" class="btn">Velas</button>
+        </div>
+      </div>
+      <div id="price-chart" class="chart-box" role="img" aria-label="Gráfico de precio"></div>
+      <p id="price-chart-empty" class="chart-empty">Abre una posición para ver su precio.</p>
+      <p id="price-chart-legend" class="chart-legend"></p>
+    </article>
+  </section>
+
   <section class="panel">
     <div class="panel-head">
       <h2>Bots</h2>
@@ -138,6 +174,13 @@
   <footer>
     <p>El panel se actualiza solo cada 1,5 segundos. Ábrelo en <code>http://127.0.0.1:8787</code> mientras el bot está en marcha.</p>
   </footer>
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+  <script>
+    if (typeof LightweightCharts === "undefined") {
+      document.write('<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"><\/script>');
+    }
+  </script>
+  <script src="/static/charts.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

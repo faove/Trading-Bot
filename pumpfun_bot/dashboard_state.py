@@ -6,6 +6,13 @@ import threading
 from collections import deque
 from typing import Any
 
+from pumpfun_bot.charts import (
+    append_price_sample,
+    build_candles,
+    cumulative_pnl_points,
+    price_levels,
+    unix_seconds,
+)
 from pumpfun_bot.models import ClosedTrade, FeedItem, Position, iso_now
 from pumpfun_bot.sol_usdt import SolUsdtQuote, unavailable_quote
 
@@ -19,6 +26,8 @@ class DashboardState:
         self._trades: deque[dict[str, Any]] = deque(maxlen=feed_limit)
         self._updated_at = iso_now()
         self._sol_price: dict[str, Any] = unavailable_quote("not_fetched").to_dict()
+        self._price_series: dict[str, list[dict[str, Any]]] = {}
+        self._position_meta: dict[str, dict[str, Any]] = {}
 
     def register_bot(self, bot: dict[str, Any]) -> None:
         with self._lock:
@@ -37,8 +46,41 @@ class DashboardState:
             self._updated_at = iso_now()
 
     def set_positions(self, positions: list[Position]) -> None:
+        now = unix_seconds(iso_now())
         with self._lock:
             self._positions = {position.position_id: position.to_dict() for position in positions}
+            open_ids = set(self._positions)
+            for position in positions:
+                series = self._price_series.setdefault(position.position_id, [])
+                price = float(position.current_price_sol or position.entry_price_sol or 0.0)
+                if not series and position.opened_at:
+                    append_price_sample(
+                        series,
+                        time=unix_seconds(position.opened_at),
+                        price_sol=float(position.entry_price_sol or price),
+                    )
+                append_price_sample(series, time=now, price_sol=price)
+                bot = self._bots.get(position.bot_id) or {}
+                levels = price_levels(
+                    entry_sol=float(position.entry_sol),
+                    token_amount=float(position.token_amount),
+                    entry_price_sol=float(position.entry_price_sol),
+                    take_profit_pct=float(bot.get("take_profit_pct") or 25.0),
+                    stop_loss_pct=float(bot.get("stop_loss_pct") or 15.0),
+                )
+                self._position_meta[position.position_id] = {
+                    "position_id": position.position_id,
+                    "mint": position.mint,
+                    "symbol": position.symbol,
+                    "name": position.name,
+                    "opened_at": position.opened_at,
+                    "entry_sol": position.entry_sol,
+                    **levels,
+                }
+            stale = [pid for pid in self._price_series if pid not in open_ids]
+            for pid in stale:
+                self._price_series.pop(pid, None)
+                self._position_meta.pop(pid, None)
             self._updated_at = iso_now()
 
     def add_trade(self, trade: ClosedTrade) -> None:
@@ -66,6 +108,21 @@ class DashboardState:
             realized = sum(float(bot.get("realized_pnl_sol") or 0.0) for bot in bots)
             unrealized = sum(float(bot.get("unrealized_pnl_sol") or 0.0) for bot in bots)
             dry_run_values = [bool(bot.get("dry_run", True)) for bot in bots] or [True]
+            started_at = None
+            if bots:
+                started_at = bots[0].get("started_at")
+            pnl_series = cumulative_pnl_points(
+                trades,
+                started_at=str(started_at) if started_at else None,
+                unrealized_pnl_sol=unrealized,
+                now_ts=self._updated_at,
+            )
+            price_charts: dict[str, Any] = {}
+            for position_id, series in self._price_series.items():
+                meta = dict(self._position_meta.get(position_id) or {})
+                meta["line"] = list(series)
+                meta["candles"] = build_candles(series)
+                price_charts[position_id] = meta
             return {
                 "updated_at": self._updated_at,
                 "dry_run": all(dry_run_values),
@@ -74,6 +131,10 @@ class DashboardState:
                 "feed": feed,
                 "positions": positions,
                 "trades": trades,
+                "charts": {
+                    "pnl": pnl_series,
+                    "prices": price_charts,
+                },
                 "totals": {
                     "bots": len(bots),
                     "open_positions": len(positions),

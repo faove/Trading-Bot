@@ -141,4 +141,42 @@ async def test_engine_replay_updates_sol_usdt_on_dashboard(tmp_path: Path):
     assert snapshot["sol_price"]["available"] is True
     assert snapshot["sol_price"]["usdt"] == 175.5
     assert snapshot["sol_price"]["source"] == "mock"
+    assert snapshot["charts"]["pnl"]
+    history.close()
+
+
+async def test_engine_replay_records_position_price_chart(tmp_path: Path):
+    cfg = make_config()
+    cfg.dry_run = True
+    cfg.dashboard.enabled = False
+    cfg.history.sqlite_path = str(tmp_path / "trades.sqlite")
+    cfg.filters.min_market_cap_sol = 0.0
+    cfg.filters.max_market_cap_sol = 0.0
+    cfg.filters.min_virtual_sol_reserves = 0.0
+    cfg.filters.max_initial_buy_sol = 0.0
+    cfg.trading.max_hold_seconds = 60.0
+    cfg.trading.poll_interval_seconds = 0.1
+    cfg.trading.take_profit_pct = 500.0
+    cfg.trading.stop_loss_pct = 90.0
+
+    state = DashboardState()
+    history = TradeHistory(cfg.history.sqlite_path)
+    engine = TradingEngine(
+        cfg,
+        state=state,
+        history=history,
+        pricer=FakePricer(),
+        executor=DryRunExecutor(),
+        source=ReplaySource("data/sample_new_tokens.jsonl", delay_seconds=0.0),
+        sol_price_feed=FakeSolPriceFeed(),
+    )
+    await engine.run(duration_seconds=0.6)
+    snapshot = state.snapshot()
+    assert snapshot["positions"]
+    position_id = snapshot["positions"][0]["position_id"]
+    chart = snapshot["charts"]["prices"][position_id]
+    assert chart["line"]
+    assert chart["entry_price_sol"] > 0
+    assert chart["take_profit_price_sol"] > chart["entry_price_sol"]
+    assert chart["stop_loss_price_sol"] < chart["entry_price_sol"]
     history.close()
