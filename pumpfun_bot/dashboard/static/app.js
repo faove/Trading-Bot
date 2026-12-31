@@ -5,6 +5,26 @@ function fmtSol(value) {
   return `${number.toFixed(6)} SOL`;
 }
 
+function fmtUsdt(value, solPrice, { signed = false } = {}) {
+  if (!solPrice || !solPrice.available || solPrice.usdt == null) {
+    return "USDT n/d";
+  }
+  const usdt = Number(value || 0) * Number(solPrice.usdt);
+  let prefix = "";
+  if (signed && usdt > 0) prefix = "+";
+  return `${prefix}${usdt.toFixed(2)} USDT`;
+}
+
+function fmtSolWithUsdt(value, solPrice, { signed = false } = {}) {
+  return `${fmtSol(value)}<br><small class="usdt">${fmtUsdt(value, solPrice, { signed })}</small>`;
+}
+
+function fmtMetricSolUsdt(value, solPrice) {
+  const solLine = fmtSol(value);
+  const usdtLine = fmtUsdt(value, solPrice, { signed: true });
+  return `${solLine}<span class="usdt-line">${usdtLine}</span>`;
+}
+
 function fmtTime(value) {
   if (!value) return "—";
   const date = new Date(value);
@@ -24,7 +44,22 @@ function shortMint(mint) {
   return `${mint.slice(0, 4)}…${mint.slice(-4)}`;
 }
 
-function renderBots(bots) {
+function renderSolPrice(solPrice) {
+  const pill = document.getElementById("sol-price-pill");
+  if (!solPrice || !solPrice.available || solPrice.usdt == null) {
+    pill.textContent = "SOL/USDT: n/d";
+    pill.className = "pill pill-muted";
+    pill.title = solPrice && solPrice.error ? String(solPrice.error) : "Precio no disponible";
+    return;
+  }
+  pill.textContent = `SOL/USDT: ${Number(solPrice.usdt).toFixed(2)}`;
+  pill.className = "pill pill-price";
+  const source = solPrice.source || "?";
+  const updated = solPrice.updated_at ? fmtTime(solPrice.updated_at) : "—";
+  pill.title = `Fuente: ${source} · Actualizado ${updated}`;
+}
+
+function renderBots(bots, solPrice) {
   const body = document.getElementById("bots-body");
   if (!bots.length) {
     body.innerHTML = `<tr><td colspan="8">No hay bots registrados.</td></tr>`;
@@ -38,8 +73,8 @@ function renderBots(bots) {
       <td>${bot.dry_run ? "SIMULACIÓN" : "REAL"}</td>
       <td>${bot.source || "—"}</td>
       <td>${bot.open_positions ?? 0}</td>
-      <td>${fmtSol(bot.exposure_sol)}</td>
-      <td class="${pnlClass(bot.total_pnl_sol)}">${fmtSol(bot.total_pnl_sol)}</td>
+      <td>${fmtSolWithUsdt(bot.exposure_sol, solPrice)}</td>
+      <td class="${pnlClass(bot.total_pnl_sol)}">${fmtSolWithUsdt(bot.total_pnl_sol, solPrice, { signed: true })}</td>
     </tr>
   `).join("");
 }
@@ -61,7 +96,7 @@ function renderFeed(feed) {
   `).join("");
 }
 
-function renderPositions(positions) {
+function renderPositions(positions, solPrice) {
   const body = document.getElementById("positions-body");
   if (!positions.length) {
     body.innerHTML = `<tr><td colspan="4">No hay posiciones abiertas.</td></tr>`;
@@ -70,14 +105,14 @@ function renderPositions(positions) {
   body.innerHTML = positions.map((position) => `
     <tr>
       <td>${position.symbol || "?"} · ${position.name || ""}<br><small>${shortMint(position.mint)}</small></td>
-      <td>${fmtSol(position.entry_sol)}</td>
-      <td>${fmtSol(position.current_value_sol)}</td>
-      <td class="${pnlClass(position.unrealized_pnl_sol)}">${fmtSol(position.unrealized_pnl_sol)} (${Number(position.unrealized_pnl_pct || 0).toFixed(2)}%)</td>
+      <td>${fmtSolWithUsdt(position.entry_sol, solPrice)}</td>
+      <td>${fmtSolWithUsdt(position.current_value_sol, solPrice)}</td>
+      <td class="${pnlClass(position.unrealized_pnl_sol)}">${fmtSolWithUsdt(position.unrealized_pnl_sol, solPrice, { signed: true })} (${Number(position.unrealized_pnl_pct || 0).toFixed(2)}%)</td>
     </tr>
   `).join("");
 }
 
-function renderTrades(trades) {
+function renderTrades(trades, solPrice) {
   const body = document.getElementById("trades-body");
   if (!trades.length) {
     body.innerHTML = `<tr><td colspan="6">Todavía no hay operaciones cerradas.</td></tr>`;
@@ -88,9 +123,9 @@ function renderTrades(trades) {
       <td>${fmtTime(trade.closed_at)}</td>
       <td>${trade.symbol || "?"} · ${trade.name || ""}<br><small>${shortMint(trade.mint)}</small></td>
       <td>${trade.exit_reason || "—"}</td>
-      <td>${fmtSol(trade.entry_sol)}</td>
-      <td>${fmtSol(trade.exit_sol)}</td>
-      <td class="${pnlClass(trade.pnl_sol)}">${fmtSol(trade.pnl_sol)} (${Number(trade.pnl_pct || 0).toFixed(2)}%)</td>
+      <td>${fmtSolWithUsdt(trade.entry_sol, solPrice)}</td>
+      <td>${fmtSolWithUsdt(trade.exit_sol, solPrice)}</td>
+      <td class="${pnlClass(trade.pnl_sol)}">${fmtSolWithUsdt(trade.pnl_sol, solPrice, { signed: true })} (${Number(trade.pnl_pct || 0).toFixed(2)}%)</td>
     </tr>
   `).join("");
 }
@@ -100,20 +135,30 @@ async function refresh() {
     const response = await fetch("/api/snapshot", { cache: "no-store" });
     if (!response.ok) throw new Error("snapshot failed");
     const data = await response.json();
+    const solPrice = data.sol_price || { available: false };
     const dryRun = Boolean(data.dry_run);
     const dryPill = document.getElementById("dry-run-pill");
     dryPill.textContent = dryRun ? "DRY_RUN: ACTIVADO" : "DRY_RUN: DESACTIVADO";
     dryPill.className = dryRun ? "pill pill-safe" : "pill pill-live";
     document.getElementById("updated-pill").textContent = `Actualizado ${fmtTime(data.updated_at)}`;
-    document.getElementById("total-pnl").textContent = fmtSol(data.totals.total_pnl_sol);
-    document.getElementById("total-pnl").className = `metric ${pnlClass(data.totals.total_pnl_sol)}`;
-    document.getElementById("realized-pnl").textContent = fmtSol(data.totals.realized_pnl_sol);
-    document.getElementById("unrealized-pnl").textContent = fmtSol(data.totals.unrealized_pnl_sol);
+    renderSolPrice(solPrice);
+
+    const totalEl = document.getElementById("total-pnl");
+    totalEl.innerHTML = fmtMetricSolUsdt(data.totals.total_pnl_sol, solPrice);
+    totalEl.className = `metric ${pnlClass(data.totals.total_pnl_sol)}`;
+    document.getElementById("realized-pnl").innerHTML = fmtMetricSolUsdt(
+      data.totals.realized_pnl_sol,
+      solPrice
+    );
+    document.getElementById("unrealized-pnl").innerHTML = fmtMetricSolUsdt(
+      data.totals.unrealized_pnl_sol,
+      solPrice
+    );
     document.getElementById("open-count").textContent = String(data.totals.open_positions || 0);
-    renderBots(data.bots || []);
+    renderBots(data.bots || [], solPrice);
     renderFeed(data.feed || []);
-    renderPositions(data.positions || []);
-    renderTrades(data.trades || []);
+    renderPositions(data.positions || [], solPrice);
+    renderTrades(data.trades || [], solPrice);
   } catch (error) {
     document.getElementById("updated-pill").textContent = "Sin conexión con el bot";
   }

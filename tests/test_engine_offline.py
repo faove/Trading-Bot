@@ -2,10 +2,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from pumpfun_bot.curve import quote_from_ui_reserves
+from pumpfun_bot.dashboard_state import DashboardState
 from pumpfun_bot.engine import TradingEngine
 from pumpfun_bot.execution.dry_run import DryRunExecutor
 from pumpfun_bot.history import TradeHistory
 from pumpfun_bot.models import CurveQuote
+from pumpfun_bot.sol_usdt import SolUsdtQuote
 from pumpfun_bot.sources.replay import ReplaySource
 from tests.conftest import make_config
 
@@ -87,4 +89,56 @@ async def test_engine_respects_max_positions_during_replay(tmp_path: Path):
     skips = [row for row in history.recent_decisions(limit=50) if row["action"] == "skip"]
     assert len(buys) == 1
     assert any("máximo de posiciones" in (row["reason"] or "") for row in skips)
+    history.close()
+
+
+class FakeSolPriceFeed:
+    def __init__(self, usdt: float = 200.0) -> None:
+        self.usdt = usdt
+        self.refresh_calls = 0
+
+    async def refresh(self) -> SolUsdtQuote:
+        self.refresh_calls += 1
+        return SolUsdtQuote(
+            usdt=self.usdt,
+            available=True,
+            source="mock",
+            updated_at="2026-12-31T12:00:00+00:00",
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_engine_replay_updates_sol_usdt_on_dashboard(tmp_path: Path):
+    cfg = make_config()
+    cfg.dry_run = True
+    cfg.dashboard.enabled = False
+    cfg.dashboard.sol_price_refresh_seconds = 60
+    cfg.history.sqlite_path = str(tmp_path / "trades.sqlite")
+    cfg.filters.min_market_cap_sol = 0.0
+    cfg.filters.max_market_cap_sol = 0.0
+    cfg.filters.min_virtual_sol_reserves = 0.0
+    cfg.filters.max_initial_buy_sol = 0.0
+    cfg.trading.max_hold_seconds = 60.0
+    cfg.trading.poll_interval_seconds = 5.0
+
+    state = DashboardState()
+    feed = FakeSolPriceFeed(usdt=175.5)
+    history = TradeHistory(cfg.history.sqlite_path)
+    engine = TradingEngine(
+        cfg,
+        state=state,
+        history=history,
+        pricer=FakePricer(),
+        executor=DryRunExecutor(),
+        source=ReplaySource("data/sample_new_tokens.jsonl", delay_seconds=0.0),
+        sol_price_feed=feed,
+    )
+    await engine.run(duration_seconds=0.5)
+    snapshot = state.snapshot()
+    assert feed.refresh_calls >= 1
+    assert snapshot["sol_price"]["available"] is True
+    assert snapshot["sol_price"]["usdt"] == 175.5
+    assert snapshot["sol_price"]["source"] == "mock"
     history.close()

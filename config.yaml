@@ -48,6 +48,8 @@ dashboard:
   enabled: true
   host: 127.0.0.1
   port: 8787
+  # Refresh SOL/USDT for the dashboard (Binance → CoinGecko → Jupiter).
+  sol_price_refresh_seconds: 45
 
 history:
   sqlite_path: data/trades.sqlite

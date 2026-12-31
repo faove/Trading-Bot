@@ -23,6 +23,7 @@ from pumpfun_bot.pricing import CurvePricer
 from pumpfun_bot.risk import current_exposure_sol
 from pumpfun_bot.rpc import SolanaRpc
 from pumpfun_bot.secrets import SecretError, load_trading_keypair
+from pumpfun_bot.sol_usdt import SolUsdtPriceFeed
 from pumpfun_bot.sources.pumpportal import PumpPortalSource
 from pumpfun_bot.sources.replay import ReplaySource
 from pumpfun_bot.sources.solana_logs import SolanaLogsSource
@@ -41,6 +42,7 @@ class TradingEngine:
         pricer: CurvePricer | None = None,
         executor=None,
         source=None,
+        sol_price_feed: SolUsdtPriceFeed | None = None,
     ) -> None:
         self.config = config
         self.state = state or DashboardState()
@@ -53,6 +55,8 @@ class TradingEngine:
         self.pricer = pricer
         self.executor = executor
         self.source = source
+        self.sol_price_feed = sol_price_feed
+        self._owns_sol_price_feed = sol_price_feed is None
         self.dashboard: DashboardServer | None = None
         self._owns_history = history is None
         self.started_at = iso_now()
@@ -96,7 +100,9 @@ class TradingEngine:
 
         self._register_bot(status="en_ejecucion")
         self._refresh_dashboard()
+        await self._refresh_sol_price()
         monitor = asyncio.create_task(self._monitor_positions(), name="position-monitor")
+        price_task = asyncio.create_task(self._sol_price_loop(), name="sol-usdt-price")
         stopper = None
         if duration_seconds and duration_seconds > 0:
             stopper = asyncio.create_task(self._stop_after(duration_seconds), name="duration-stop")
@@ -128,9 +134,11 @@ class TradingEngine:
             await event_iter.aclose()
             self.request_stop()
             monitor.cancel()
+            price_task.cancel()
             if stopper is not None:
                 stopper.cancel()
             await asyncio.gather(monitor, return_exceptions=True)
+            await asyncio.gather(price_task, return_exceptions=True)
             if stopper is not None:
                 await asyncio.gather(stopper, return_exceptions=True)
             await self._shutdown()
@@ -337,6 +345,12 @@ class TradingEngine:
             self._rpc = SolanaRpc(self.config.source.rpc_url, session=self._session)
         if self.pricer is None:
             self.pricer = CurvePricer(self._rpc)
+        if self.sol_price_feed is None:
+            self.sol_price_feed = SolUsdtPriceFeed(
+                session=self._session,
+                refresh_seconds=self.config.dashboard.sol_price_refresh_seconds,
+            )
+            self._owns_sol_price_feed = True
         if self.executor is None:
             if self.config.dry_run:
                 self.executor = DryRunExecutor()
@@ -448,6 +462,26 @@ class TradingEngine:
             logger.info("Tiempo máximo de ejecución alcanzado. Cerrando el bot.")
             self.request_stop()
 
+    async def _refresh_sol_price(self) -> None:
+        feed = self.sol_price_feed
+        if feed is None:
+            return
+        try:
+            quote = await feed.refresh()
+        except Exception as exc:
+            logger.warning("No se pudo actualizar el precio SOL/USDT: %s", exc)
+            return
+        self.state.set_sol_price(quote)
+
+    async def _sol_price_loop(self) -> None:
+        interval = max(self.config.dashboard.sol_price_refresh_seconds, 5.0)
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+                break
+            except asyncio.TimeoutError:
+                await self._refresh_sol_price()
+
     async def _shutdown(self) -> None:
         logger.info(messages.SHUTDOWN.format(open_positions=len(self.positions)))
         if self.config.trading.close_positions_on_shutdown:
@@ -468,6 +502,10 @@ class TradingEngine:
             await self.dashboard.stop()
         if self._rpc is not None:
             await self._rpc.close()
+        if self._owns_sol_price_feed and self.sol_price_feed is not None:
+            # Safe when the feed shares the engine session (close is a no-op then).
+            await self.sol_price_feed.close()
+            self.sol_price_feed = None
         if self._session is not None:
             await self._session.close()
             self._session = None

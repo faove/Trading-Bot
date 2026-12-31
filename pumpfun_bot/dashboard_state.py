@@ -7,6 +7,7 @@ from collections import deque
 from typing import Any
 
 from pumpfun_bot.models import ClosedTrade, FeedItem, Position, iso_now
+from pumpfun_bot.sol_usdt import SolUsdtQuote, unavailable_quote
 
 
 class DashboardState:
@@ -17,6 +18,7 @@ class DashboardState:
         self._positions: dict[str, dict[str, Any]] = {}
         self._trades: deque[dict[str, Any]] = deque(maxlen=feed_limit)
         self._updated_at = iso_now()
+        self._sol_price: dict[str, Any] = unavailable_quote("not_fetched").to_dict()
 
     def register_bot(self, bot: dict[str, Any]) -> None:
         with self._lock:
@@ -49,6 +51,12 @@ class DashboardState:
             self._trades = deque(trades, maxlen=self._trades.maxlen)
             self._updated_at = iso_now()
 
+    def set_sol_price(self, quote: SolUsdtQuote | dict[str, Any]) -> None:
+        payload = quote.to_dict() if isinstance(quote, SolUsdtQuote) else dict(quote)
+        with self._lock:
+            self._sol_price = payload
+            self._updated_at = iso_now()
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             bots = list(self._bots.values())
@@ -61,6 +69,7 @@ class DashboardState:
             return {
                 "updated_at": self._updated_at,
                 "dry_run": all(dry_run_values),
+                "sol_price": dict(self._sol_price),
                 "bots": bots,
                 "feed": feed,
                 "positions": positions,

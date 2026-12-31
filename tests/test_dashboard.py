@@ -3,6 +3,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from pumpfun_bot.dashboard.server import create_app
 from pumpfun_bot.dashboard_state import DashboardState
 from pumpfun_bot.models import FeedItem
+from pumpfun_bot.sol_usdt import SolUsdtQuote
 
 
 async def test_dashboard_snapshot_and_index():
@@ -43,6 +44,7 @@ async def test_dashboard_snapshot_and_index():
         html = await index.text()
         assert "Panel de trading pump.fun" in html
         assert "DRY_RUN" in html
+        assert "SOL/USDT" in html
 
         snapshot = await client.get("/api/snapshot")
         assert snapshot.status == 200
@@ -51,5 +53,43 @@ async def test_dashboard_snapshot_and_index():
         assert payload["bots"][0]["id"] == "pumpfun-launch-1"
         assert payload["feed"][0]["symbol"] == "CAT"
         assert payload["totals"]["bots"] == 1
+        assert payload["sol_price"]["available"] is False
+    finally:
+        await client.close()
+
+
+async def test_dashboard_snapshot_includes_sol_usdt_price():
+    state = DashboardState()
+    state.register_bot(
+        {
+            "id": "pumpfun-launch-1",
+            "name": "Cazador",
+            "strategy": "launch_sniper",
+            "status": "en_ejecucion",
+            "dry_run": True,
+            "realized_pnl_sol": 0.02,
+            "unrealized_pnl_sol": 0.001,
+        }
+    )
+    state.set_sol_price(
+        SolUsdtQuote(
+            usdt=180.0,
+            available=True,
+            source="binance",
+            updated_at="2026-12-31T12:00:00+00:00",
+        )
+    )
+    app = create_app(state)
+    server = TestServer(app)
+    client = TestClient(server)
+    await client.start_server()
+    try:
+        snapshot = await client.get("/api/snapshot")
+        assert snapshot.status == 200
+        payload = await snapshot.json()
+        assert payload["sol_price"]["available"] is True
+        assert payload["sol_price"]["usdt"] == 180.0
+        assert payload["sol_price"]["source"] == "binance"
+        assert payload["totals"]["total_pnl_sol"] == 0.021
     finally:
         await client.close()

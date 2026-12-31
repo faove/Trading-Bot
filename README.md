@@ -80,6 +80,7 @@ Revisa `config.yaml`. Los valores importantes:
 | `trading.priority_fee_sol` | Priority fee | `0.00005` |
 | `dashboard.host` | Interfaz del panel | `127.0.0.1` |
 | `dashboard.port` | Puerto del panel | `8787` |
+| `dashboard.sol_price_refresh_seconds` | Cada cuánto refrescar SOL/USDT | `45` |
 
 ---
 
@@ -103,10 +104,12 @@ Con el bot en marcha, abre el navegador en:
 El panel:
 
 - muestra si `DRY_RUN` está activado
+- muestra el precio vivo **SOL/USDT** (Binance, con respaldo CoinGecko/Jupiter; se renueva ~cada 45 s)
 - lista los bots (hoy uno; el diseño admite varios)
 - enseña el feed de tokens detectados y la decisión de compra u omisión
-- muestra posiciones abiertas con P&amp;L actual
-- muestra el historial cerrado y el P&amp;L total
+- muestra posiciones abiertas con P&amp;L actual en SOL y el equivalente en USDT
+- muestra el historial cerrado y el P&amp;L total en SOL + USDT
+- si el precio no se puede obtener, sigue mostrando SOL y marca USDT como no disponible
 - se actualiza solo cada 1,5 segundos
 
 El panel escucha **solo en localhost** (`127.0.0.1`) por defecto. No lo publiques en internet. Si cambias `dashboard.host` a `0.0.0.0`, cualquiera en tu red podría ver el estado del bot.
