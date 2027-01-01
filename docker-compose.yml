@@ -13,7 +13,7 @@ services:
     environment:
       DASHBOARD_HOST: "0.0.0.0"
       DASHBOARD_PORT: "8787"
-      TRADING_HOST: ${TRADING_HOST:-trading.devnodo.com}
+      TRADING_HOST: ${TRADING_HOST:-xbot.devnodo.com}
       TRADING_DASHBOARD_AUTH: ${TRADING_DASHBOARD_AUTH}
     volumes:
       - ./data:/app/data
@@ -25,14 +25,14 @@ services:
       - "traefik.enable=true"
       - "traefik.docker.network=devnodo_net"
       # HTTPS router (dashboard behind basic auth — no login in the app itself)
-      - "traefik.http.routers.trading-bot.rule=Host(`${TRADING_HOST:-trading.devnodo.com}`)"
+      - "traefik.http.routers.trading-bot.rule=Host(`${TRADING_HOST:-xbot.devnodo.com}`)"
       - "traefik.http.routers.trading-bot.entrypoints=websecure"
       - "traefik.http.routers.trading-bot.tls=true"
       - "traefik.http.routers.trading-bot.tls.certresolver=letsencrypt"
       - "traefik.http.routers.trading-bot.middlewares=trading-bot-auth"
       - "traefik.http.routers.trading-bot.service=trading-bot"
       # HTTP → HTTPS (middleware owned by this stack; safe if a global one also exists)
-      - "traefik.http.routers.trading-bot-http.rule=Host(`${TRADING_HOST:-trading.devnodo.com}`)"
+      - "traefik.http.routers.trading-bot-http.rule=Host(`${TRADING_HOST:-xbot.devnodo.com}`)"
       - "traefik.http.routers.trading-bot-http.entrypoints=web"
       - "traefik.http.routers.trading-bot-http.middlewares=trading-bot-redirect"
       - "traefik.http.middlewares.trading-bot-redirect.redirectscheme.scheme=https"

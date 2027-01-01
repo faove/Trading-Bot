@@ -164,7 +164,7 @@ Copia la salida a `.env` como `TRADING_DASHBOARD_AUTH`, escapando cada `$` como 
 ```bash
 # Ejemplo (no uses este hash):
 TRADING_DASHBOARD_AUTH=usuario:$$2y$$05$$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-TRADING_HOST=trading.devnodo.com
+TRADING_HOST=xbot.devnodo.com
 DASHBOARD_HOST=0.0.0.0
 ```
 
@@ -187,7 +187,7 @@ docker compose -f docker-compose-local.yml down
 
 ### Desplegar en el servidor (Traefik + `devnodo_net`)
 
-Requisitos en el host: Docker, Compose, red externa `devnodo_net` (la misma que Traefik), DNS **A** de `trading.devnodo.com` (o el valor de `TRADING_HOST`) apuntando al servidor.
+Requisitos en el host: Docker, Compose, red externa `devnodo_net` (la misma que Traefik), DNS **A** de `xbot.devnodo.com` (o el valor de `TRADING_HOST`) apuntando al servidor.
 
 ```bash
 git clone https://github.com/faove/Trading-Bot.git
@@ -198,7 +198,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Panel: `https://trading.devnodo.com` (pedirá usuario/clave del basic auth).
+Panel: `https://xbot.devnodo.com` (pedirá usuario/clave del basic auth).
 
 ```bash
 docker compose logs -f trading-bot
