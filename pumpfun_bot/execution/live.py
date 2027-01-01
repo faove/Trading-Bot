@@ -12,6 +12,7 @@ from pumpfun_bot.config import TradingConfig
 from pumpfun_bot.curve import simulate_buy_tokens, simulate_sell_sol
 from pumpfun_bot.execution.base import Executor
 from pumpfun_bot.execution.tx_amounts import parse_confirmed_trade
+from pumpfun_bot.execution.tx_guard import TxGuardError, verify_trade_transaction
 from pumpfun_bot.models import CurveQuote, Fill, NewToken, Position
 from pumpfun_bot.rpc import SolanaRpc
 
@@ -42,8 +43,15 @@ class LiveExecutor(Executor):
             mint=token.mint,
             amount=amount_sol,
             denominated_in_sol=True,
+            pool=self.trading.pool,
         )
-        signature = await self._sign_and_send(raw)
+        max_debit = float(amount_sol) * 1.05 + float(self.trading.priority_fee_sol) + 0.001
+        signature = await self._sign_and_send(
+            raw,
+            mint=token.mint,
+            side="buy",
+            max_sol_debit=max_debit,
+        )
         await self._await_confirmation(signature)
         tokens_est = 0.0
         if quote is not None:
@@ -60,17 +68,31 @@ class LiveExecutor(Executor):
             fallback_tokens=tokens_est,
         )
 
-    async def sell(self, position: Position, quote: CurveQuote | None) -> Fill:
+    async def sell(
+        self,
+        position: Position,
+        quote: CurveQuote | None,
+        *,
+        pool: str | None = None,
+    ) -> Fill:
+        pool_name = pool or self.trading.pool
         raw = await self._request_transaction(
             action="sell",
             mint=position.mint,
             amount="100%",
             denominated_in_sol=False,
+            pool=pool_name,
         )
-        signature = await self._sign_and_send(raw)
+        # Sells should not debit large SOL; allow priority/network dust only.
+        signature = await self._sign_and_send(
+            raw,
+            mint=position.mint,
+            side="sell",
+            max_sol_debit=float(self.trading.priority_fee_sol) + 0.002,
+        )
         await self._await_confirmation(signature)
         exit_est = position.current_value_sol or position.entry_sol
-        if quote is not None:
+        if quote is not None and quote.virtual_sol_reserves > 0:
             exit_est = simulate_sell_sol(
                 quote.virtual_sol_reserves,
                 quote.virtual_token_reserves,
@@ -159,6 +181,7 @@ class LiveExecutor(Executor):
         mint: str,
         amount: float | str,
         denominated_in_sol: bool,
+        pool: str,
     ) -> bytes:
         payload = {
             "publicKey": self.public_key,
@@ -168,7 +191,7 @@ class LiveExecutor(Executor):
             "denominatedInSol": "true" if denominated_in_sol else "false",
             "slippage": self.trading.slippage_pct,
             "priorityFee": self.trading.priority_fee_sol,
-            "pool": self.trading.pool,
+            "pool": pool,
         }
         timeout = aiohttp.ClientTimeout(total=20)
         async with self.session.post(TRADE_LOCAL_URL, json=payload, timeout=timeout) as response:
@@ -180,8 +203,25 @@ class LiveExecutor(Executor):
                 raise RuntimeError("PumpPortal trade-local returned an empty body")
             return body
 
-    async def _sign_and_send(self, raw_tx: bytes) -> str:
-        unsigned = VersionedTransaction.from_bytes(raw_tx)
+    async def _sign_and_send(
+        self,
+        raw_tx: bytes,
+        *,
+        mint: str,
+        side: str,
+        max_sol_debit: float,
+    ) -> str:
+        try:
+            unsigned = verify_trade_transaction(
+                raw_tx,
+                wallet=self.public_key,
+                mint=mint,
+                side=side,
+                max_sol_debit=max_sol_debit,
+            )
+        except TxGuardError as exc:
+            logger.error("Tx rechazada antes de firmar (%s %s): %s", side, mint, exc)
+            raise RuntimeError(f"tx guard: {exc}") from exc
         signed = VersionedTransaction(unsigned.message, [self.keypair])
         return await self.rpc.send_raw_transaction(
             bytes(signed),

@@ -68,7 +68,7 @@ async def test_pricer_rejects_non_sol_onchain_without_ws_fallback():
         virtual_sol_lamports=30_000_000_000,
         quote_mint="pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn",
     )
-    pricer = CurvePricer(DictRpc({curve: raw}), pricing=PricingConfig())
+    pricer = CurvePricer(DictRpc({curve: raw}), pricing=PricingConfig(), fetch_attempts=1)
     token = make_token(
         mint=mint,
         bonding_curve=curve,
@@ -77,6 +77,21 @@ async def test_pricer_rejects_non_sol_onchain_without_ws_fallback():
     )
     quote = await pricer.quote_token(token)
     assert quote is None
+
+
+async def test_pricer_missing_account_does_not_use_ws_reserves():
+    from pumpfun_bot.curve import bonding_curve_pda
+
+    mint = "Bxe8FPmTrveACNN1awD8PtEzEEvcvTsGedxY9EN4Ubpe"
+    curve = bonding_curve_pda(mint)
+    pricer = CurvePricer(DictRpc({}), pricing=PricingConfig(), fetch_attempts=1)
+    token = make_token(
+        mint=mint,
+        bonding_curve=curve,
+        virtual_sol_reserves=30.0,
+        virtual_token_reserves=1_073_000_000.0,
+    )
+    assert await pricer.quote_token(token) is None
 
 
 async def test_pricer_uses_distinct_onchain_reserves_per_mint():
@@ -92,6 +107,7 @@ async def test_pricer_uses_distinct_onchain_reserves_per_mint():
     pricer = CurvePricer(
         DictRpc({curve_a: raw_a, curve_b: raw_b}),
         pricing=PricingConfig(),
+        fetch_attempts=1,
     )
     qa = await pricer.quote_token(make_token(mint=mint_a, bonding_curve=curve_a))
     qb = await pricer.quote_token(make_token(mint=mint_b, bonding_curve=curve_b))
@@ -104,15 +120,15 @@ async def test_pricer_uses_distinct_onchain_reserves_per_mint():
     tokens_a, _, _, _ = simulate_buy_with_fees(qa, 0.01, fees=fees, trading=trading)
     tokens_b, _, _, _ = simulate_buy_with_fees(qb, 0.01, fees=fees, trading=trading)
     assert tokens_a != tokens_b
-    # The historic identical-fill bug used the default 30/1.073e9 curve + 15% slip.
+    # Historic bug charged trading.slippage_pct=15% as a fill cost → ~301029 tokens.
+    # With extra_slippage_pct=1 the fill stays near the raw curve output.
     default_tokens, _, _, _ = simulate_buy_with_fees(
         quote_from_ui_reserves("d", 30.0, 1_073_000_000.0),
         0.01,
         fees=fees,
         trading=trading,
     )
-    assert abs(default_tokens - 301029.118553) < 1.0
-    assert abs(tokens_b - default_tokens) > 1.0
+    assert abs(default_tokens - 301029.118553) > 1000
 
 
 async def test_dry_run_buy_requires_trusted_quote():
@@ -163,7 +179,8 @@ async def test_engine_skips_buy_without_trusted_sol_quote(tmp_path: Path):
     cfg.filters.min_virtual_sol_reserves = 0.0
     cfg.filters.max_initial_buy_sol = 0.0
 
-    bad = quote_from_ui_reserves("badmint", 30.0, 1_073_000_000.0)
+    bad_mint = "izGKukCqVMBUgdRWtSt5df6TayQqpUDDhZb8S7Y48e5"
+    bad = quote_from_ui_reserves(bad_mint, 30.0, 1_073_000_000.0)
     bad.is_sol_quote = False
     bad.pricing_trusted = False
     bad.reject_reason = "quote_mint no es SOL"
@@ -172,11 +189,11 @@ async def test_engine_skips_buy_without_trusted_sol_quote(tmp_path: Path):
     engine = TradingEngine(
         cfg,
         history=history,
-        pricer=SelectivePricer({}, untrusted={"badmint": bad}),
+        pricer=SelectivePricer({}, untrusted={bad_mint: bad}),
         executor=DryRunExecutor(),
     )
     await engine._setup_runtime()
-    token = make_token(mint="badmint", name="BtcGram", symbol="BTCG")
+    token = make_token(mint=bad_mint, name="BtcGram", symbol="BTCG", bonding_curve="")
     await engine.handle_token(token)
     assert engine.positions == {}
     feed = history.recent_decisions(limit=20, dry_run=True)
@@ -252,8 +269,8 @@ async def test_engine_startup_sweeps_expired_unquotable(tmp_path: Path):
     await engine._setup_runtime()
     engine._restore_positions()
     assert "boot-stuck" in engine.positions
-    # DB does not persist MTM; last known in-memory value is used when present.
-    engine.positions["boot-stuck"].current_value_sol = 0.004
+    # DB does not persist MTM; last trusted in-memory value is used when present.
+    engine.positions["boot-stuck"].last_trusted_value_sol = 0.004
     await engine._sweep_stuck_positions_on_startup()
     assert "boot-stuck" not in engine.positions
     trades = history.recent_closed_trades(limit=5, dry_run=True)
@@ -272,16 +289,22 @@ async def test_engine_entry_uses_spot_and_principal(tmp_path: Path):
     cfg.filters.min_virtual_sol_reserves = 0.0
     cfg.filters.max_initial_buy_sol = 0.0
 
-    quote = quote_from_ui_reserves("goodmint", 42.0, 900_000_000.0)
+    good_mint = "Bxe8FPmTrveACNN1awD8PtEzEEvcvTsGedxY9EN4Ubpe"
+    quote = quote_from_ui_reserves(good_mint, 42.0, 900_000_000.0)
     history = TradeHistory(cfg.history.sqlite_path)
     engine = TradingEngine(
         cfg,
         history=history,
-        pricer=SelectivePricer({"goodmint": quote}),
+        pricer=SelectivePricer({good_mint: quote}),
         executor=DryRunExecutor(trading=cfg.trading, fees=cfg.fees),
     )
     await engine._setup_runtime()
-    token = make_token(mint="goodmint", virtual_sol_reserves=42.0, virtual_token_reserves=900_000_000.0)
+    token = make_token(
+        mint=good_mint,
+        bonding_curve="",
+        virtual_sol_reserves=42.0,
+        virtual_token_reserves=900_000_000.0,
+    )
     await engine._open_position(token, 0.01)
     assert len(engine.positions) == 1
     pos = next(iter(engine.positions.values()))

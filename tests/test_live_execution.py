@@ -118,7 +118,7 @@ class StubLiveExecutor(LiveExecutor):
     async def _request_transaction(self, *args: Any, **kwargs: Any) -> bytes:
         return b"raw-tx"
 
-    async def _sign_and_send(self, raw_tx: bytes) -> str:
+    async def _sign_and_send(self, raw_tx: bytes, **kwargs) -> str:
         return await self.rpc.send_raw_transaction(raw_tx, skip_preflight=False)
 
 

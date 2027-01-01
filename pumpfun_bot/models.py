@@ -106,7 +106,10 @@ class Position:
     current_value_sol: float = 0.0
     unrealized_pnl_sol: float = 0.0
     unrealized_pnl_pct: float = 0.0
-    status: str = "open"
+    status: str = "open"  # open | stuck | closed
+    # Last MTM from a trusted SOL quote (None = never quoted successfully).
+    last_trusted_value_sol: float | None = None
+    last_trusted_price_sol: float | None = None
     # In-memory sell-retry state (not persisted in SQLite).
     sell_attempts: int = 0
     next_sell_after: str = ""

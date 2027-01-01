@@ -22,7 +22,7 @@ class DryRunExecutor(Executor):
         self.fees = fees or FeeConfig()
 
     async def buy(self, token: NewToken, amount_sol: float, quote: CurveQuote | None) -> Fill:
-        if quote is None or not quote.pricing_trusted:
+        if quote is None or not quote.pricing_trusted or quote.complete:
             raise RuntimeError(
                 (quote.reject_reason if quote is not None else "")
                 or "se requiere cotización on-chain SOL confiable para simular la compra"
@@ -35,8 +35,6 @@ class DryRunExecutor(Executor):
         )
         if tokens_out <= 0:
             raise RuntimeError("simulated buy returned zero tokens")
-        # amount_sol is the principal (buy size). Fees are tracked separately so
-        # exposure caps and SL/TP are not inflated by fee drag.
         return Fill(
             mint=token.mint,
             side="buy",
@@ -52,12 +50,24 @@ class DryRunExecutor(Executor):
             network_fee_sol=fees.network_fee_sol,
         )
 
-    async def sell(self, position: Position, quote: CurveQuote | None) -> Fill:
-        if quote is None or not quote.pricing_trusted:
+    async def sell(
+        self,
+        position: Position,
+        quote: CurveQuote | None,
+        *,
+        pool: str | None = None,
+    ) -> Fill:
+        del pool  # dry_run has no pool routing
+        # Allow complete-curve exits when reserves are still present.
+        if quote is None:
+            raise RuntimeError("se requiere cotización para simular la venta")
+        if not quote.pricing_trusted and not quote.complete:
             raise RuntimeError(
-                (quote.reject_reason if quote is not None else "")
+                quote.reject_reason
                 or "se requiere cotización on-chain SOL confiable para simular la venta"
             )
+        if quote.virtual_sol_reserves <= 0 or quote.virtual_token_reserves <= 0:
+            raise RuntimeError("reservas de curva insuficientes para simular la venta")
         exit_sol, fees = simulate_sell_with_fees(
             quote,
             position.token_amount,

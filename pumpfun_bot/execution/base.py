@@ -15,5 +15,11 @@ class Executor(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def sell(self, position: Position, quote: CurveQuote | None) -> Fill:
+    async def sell(
+        self,
+        position: Position,
+        quote: CurveQuote | None,
+        *,
+        pool: str | None = None,
+    ) -> Fill:
         raise NotImplementedError

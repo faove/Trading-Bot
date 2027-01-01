@@ -96,11 +96,12 @@ def test_reproduce_known_outlier_pattern_from_quote_mismatch():
 
 async def test_dry_run_buy_sell_deducts_configurable_fees():
     quote = quote_from_ui_reserves("mint", 30.0, 1_073_000_000.0)
-    trading = TradingConfig(priority_fee_sol=0.00005, slippage_pct=10.0)
+    trading = TradingConfig(priority_fee_sol=0.00005, slippage_pct=15.0)
     fees = FeeConfig(
         pump_protocol_fee_bps=95,
         pumpportal_local_fee_bps=50,
         base_network_fee_sol=0.000005,
+        extra_slippage_pct=1.0,
     )
     tokens, _avg, buy_fees, spent = simulate_buy_with_fees(
         quote, 0.01, fees=fees, trading=trading
