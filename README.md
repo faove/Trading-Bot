@@ -148,6 +148,73 @@ Esa vía usa un websocket RPC público y decodifica el evento `CreateEvent` del 
 
 ---
 
+## Docker (local y servidor DevNodo)
+
+El panel **no tiene login propio**. En el servidor va detrás de Traefik con **basic auth**. `DRY_RUN` sigue activo por defecto en `config.yaml`.
+
+### Generar la contraseña del panel (Traefik)
+
+```bash
+# Instala apache2-utils si hace falta: sudo apt install apache2-utils
+htpasswd -nbB usuario 'tu-clave-segura'
+```
+
+Copia la salida a `.env` como `TRADING_DASHBOARD_AUTH`, escapando cada `$` como `$$`:
+
+```bash
+# Ejemplo (no uses este hash):
+TRADING_DASHBOARD_AUTH=usuario:$$2y$$05$$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TRADING_HOST=trading.devnodo.com
+DASHBOARD_HOST=0.0.0.0
+```
+
+### Ejecutar en local (sin Traefik)
+
+```bash
+cp .env.example .env
+# Edita .env si quieres; en simulación puedes dejar SOLANA_PRIVATE_KEY vacío.
+docker compose -f docker-compose-local.yml up -d --build
+```
+
+Panel: [http://127.0.0.1:8787](http://127.0.0.1:8787)
+
+Logs y parada:
+
+```bash
+docker compose -f docker-compose-local.yml logs -f trading-bot
+docker compose -f docker-compose-local.yml down
+```
+
+### Desplegar en el servidor (Traefik + `devnodo_net`)
+
+Requisitos en el host: Docker, Compose, red externa `devnodo_net` (la misma que Traefik), DNS **A** de `trading.devnodo.com` (o el valor de `TRADING_HOST`) apuntando al servidor.
+
+```bash
+git clone https://github.com/faove/Trading-Bot.git
+cd Trading-Bot
+cp .env.example .env
+# Rellena TRADING_DASHBOARD_AUTH (con $$), TRADING_HOST y, si operas en real, SOLANA_PRIVATE_KEY.
+# Revisa config.yaml (deja dry_run: true hasta que quieras riesgo real).
+docker compose up -d --build
+```
+
+Panel: `https://trading.devnodo.com` (pedirá usuario/clave del basic auth).
+
+```bash
+docker compose logs -f trading-bot
+docker compose down
+```
+
+Volúmenes: `./data` (SQLite) y `./logs` persisten en el host; `config.yaml` se monta en el contenedor. `.env` **nunca** se mete en la imagen.
+
+El contenedor arranca como root solo para ajustar dueño de `data/` y `logs/` (usuario `bot`, uid 10001) y luego baja privilegios. Si prefieres fijarlo a mano en el host:
+
+```bash
+sudo chown -R 10001:10001 data logs
+```
+
+---
+
 ## Pasar a operaciones reales (opcional y peligroso)
 
 1. Deja el bot varios días en `DRY_RUN` y revisa el historial.
