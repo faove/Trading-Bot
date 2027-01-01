@@ -37,6 +37,10 @@ trading:
   take_profit_pct: 25
   stop_loss_pct: 15
   max_hold_seconds: 90
+  # Skip TP/SL for the first N seconds after entry.
+  min_hold_seconds: 2
+  # Need N consecutive below-SL market quotes before stop_loss fires.
+  stop_loss_confirmations: 2
   slippage_pct: 15
   priority_fee_sol: 0.00005
   poll_interval_seconds: 2.0

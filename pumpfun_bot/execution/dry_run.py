@@ -5,7 +5,6 @@ from __future__ import annotations
 import uuid
 
 from pumpfun_bot.config import FeeConfig, TradingConfig
-from pumpfun_bot.curve import quote_from_ui_reserves
 from pumpfun_bot.execution.base import Executor
 from pumpfun_bot.fees import simulate_buy_with_fees, simulate_sell_with_fees
 from pumpfun_bot.models import CurveQuote, Fill, NewToken, Position
@@ -23,32 +22,25 @@ class DryRunExecutor(Executor):
         self.fees = fees or FeeConfig()
 
     async def buy(self, token: NewToken, amount_sol: float, quote: CurveQuote | None) -> Fill:
-        if quote is not None and not quote.pricing_trusted:
+        if quote is None or not quote.pricing_trusted:
             raise RuntimeError(
-                quote.reject_reason or "cotización de curva no confiable para simulación"
+                (quote.reject_reason if quote is not None else "")
+                or "se requiere cotización on-chain SOL confiable para simular la compra"
             )
-        curve = quote or quote_from_ui_reserves(
-            token.mint,
-            token.virtual_sol_reserves or 30.0,
-            token.virtual_token_reserves or 1_073_000_000.0,
-            is_mayhem_mode=bool(token.is_mayhem_mode),
-        )
-        if not curve.pricing_trusted:
-            raise RuntimeError(
-                curve.reject_reason or "cotización de curva no confiable para simulación"
-            )
-        tokens_out, avg_price, fees, total_spent = simulate_buy_with_fees(
-            curve,
+        tokens_out, avg_price, fees, _total_spent = simulate_buy_with_fees(
+            quote,
             amount_sol,
             fees=self.fees,
             trading=self.trading,
         )
         if tokens_out <= 0:
             raise RuntimeError("simulated buy returned zero tokens")
+        # amount_sol is the principal (buy size). Fees are tracked separately so
+        # exposure caps and SL/TP are not inflated by fee drag.
         return Fill(
             mint=token.mint,
             side="buy",
-            amount_sol=total_spent,
+            amount_sol=float(amount_sol),
             token_amount=tokens_out,
             price_sol=avg_price,
             signature=f"dryrun-buy-{uuid.uuid4().hex[:16]}",
@@ -61,11 +53,10 @@ class DryRunExecutor(Executor):
         )
 
     async def sell(self, position: Position, quote: CurveQuote | None) -> Fill:
-        if quote is None:
-            raise RuntimeError("simulated sell requires a trusted curve quote")
-        if not quote.pricing_trusted:
+        if quote is None or not quote.pricing_trusted:
             raise RuntimeError(
-                quote.reject_reason or "cotización de curva no confiable para simulación"
+                (quote.reject_reason if quote is not None else "")
+                or "se requiere cotización on-chain SOL confiable para simular la venta"
             )
         exit_sol, fees = simulate_sell_with_fees(
             quote,

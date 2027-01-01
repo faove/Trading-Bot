@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
+import pytest
 from solders.pubkey import Pubkey
 
 from pumpfun_bot.config import FeeConfig, TradingConfig
@@ -120,7 +121,9 @@ async def test_dry_run_buy_sell_deducts_configurable_fees():
     executor = DryRunExecutor(trading=trading, fees=fees)
     fill = await executor.buy(make_token(), 0.01, quote)
     assert fill.fee_sol > 0
-    assert fill.amount_sol > 0.01
+    # amount_sol is principal; fees are tracked separately for exposure/SL.
+    assert fill.amount_sol == pytest.approx(0.01)
+    assert spent > fill.amount_sol
     position = Position(
         position_id="p1",
         bot_id="bot",

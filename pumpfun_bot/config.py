@@ -85,6 +85,10 @@ class TradingConfig:
     take_profit_pct: float = 25.0
     stop_loss_pct: float = 15.0
     max_hold_seconds: float = 90.0
+    # Ignore TP/SL until this many seconds after entry (noise / fill lag).
+    min_hold_seconds: float = 2.0
+    # Require N consecutive below-SL quotes before firing stop_loss.
+    stop_loss_confirmations: int = 2
     slippage_pct: float = 15.0
     priority_fee_sol: float = 0.00005
     poll_interval_seconds: float = 2.0
@@ -170,6 +174,8 @@ class AppConfig:
                 "take_profit_pct": self.trading.take_profit_pct,
                 "stop_loss_pct": self.trading.stop_loss_pct,
                 "max_hold_seconds": self.trading.max_hold_seconds,
+                "min_hold_seconds": self.trading.min_hold_seconds,
+                "stop_loss_confirmations": self.trading.stop_loss_confirmations,
                 "slippage_pct": self.trading.slippage_pct,
                 "priority_fee_sol": self.trading.priority_fee_sol,
                 "skip_preflight": self.trading.skip_preflight,
@@ -274,6 +280,10 @@ def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = 
             take_profit_pct=_as_float(trading_raw.get("take_profit_pct"), 25.0),
             stop_loss_pct=_as_float(trading_raw.get("stop_loss_pct"), 15.0),
             max_hold_seconds=_as_float(trading_raw.get("max_hold_seconds"), 90.0),
+            min_hold_seconds=_as_float(trading_raw.get("min_hold_seconds"), 2.0),
+            stop_loss_confirmations=_as_int(
+                trading_raw.get("stop_loss_confirmations"), 2
+            ),
             slippage_pct=_as_float(trading_raw.get("slippage_pct"), 15.0),
             priority_fee_sol=_as_float(trading_raw.get("priority_fee_sol"), 0.00005),
             poll_interval_seconds=_as_float(trading_raw.get("poll_interval_seconds"), 2.0),
