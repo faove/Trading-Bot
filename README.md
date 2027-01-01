@@ -76,7 +76,8 @@ Revisa `config.yaml`. Los valores importantes:
 | `trading.take_profit_pct` | Venta si el P&amp;L llega a este % | `25` |
 | `trading.stop_loss_pct` | Venta si el P&amp;L cae este % | `15` |
 | `trading.max_hold_seconds` | Venta por tiempo | `90` |
-| `trading.slippage_pct` | Slippage de PumpPortal | `15` |
+| `trading.slippage_pct` | Tolerancia máxima enviada a PumpPortal (no es coste simulado) | `15` |
+| `fees.extra_slippage_pct` | Haircut extra del dry-run sobre el impacto real de la curva | `1` |
 | `trading.priority_fee_sol` | Priority fee | `0.00005` |
 | `trading.skip_preflight` | Si `true`, salta la simulación previa al envío (más rápido, más fallos silenciosos). Por defecto `false` en modo real | `false` |
 | `trading.confirm_timeout_seconds` | Espera máxima a confirmación on-chain tras enviar | `60` |
@@ -150,7 +151,7 @@ Esa vía usa un websocket RPC público y decodifica el evento `CreateEvent` del 
 
 ## Docker (local y servidor DevNodo)
 
-El panel **no tiene login propio**. En el servidor va detrás de Traefik con **basic auth**. `DRY_RUN` sigue activo por defecto en `config.yaml`.
+En el servidor el panel va detrás de Traefik con **basic auth**. Además puedes activar **auth básica en la app** (`DASHBOARD_USER` + `DASHBOARD_PASSWORD_HASH`, o reutilizar `TRADING_DASHBOARD_AUTH`) para que otros contenedores en `devnodo_net` no lean `trading-bot:8787` a pelo. `/api/health` queda abierto. `DRY_RUN` sigue activo por defecto en `config.yaml`.
 
 ### Generar la contraseña del panel (Traefik)
 
@@ -172,6 +173,7 @@ DASHBOARD_HOST=0.0.0.0
 
 ```bash
 cp .env.example .env
+chmod 600 .env
 # Edita .env si quieres; en simulación puedes dejar SOLANA_PRIVATE_KEY vacío.
 docker compose -f docker-compose-local.yml up -d --build
 ```
@@ -193,8 +195,9 @@ Requisitos en el host: Docker, Compose, red externa `devnodo_net` (la misma que 
 git clone https://github.com/faove/Trading-Bot.git
 cd Trading-Bot
 cp .env.example .env
-# Rellena TRADING_DASHBOARD_AUTH (con $$), TRADING_HOST y, si operas en real, SOLANA_PRIVATE_KEY.
-# Revisa config.yaml (deja dry_run: true hasta que quieras riesgo real).
+chmod 600 .env
+# Rellena TRADING_DASHBOARD_AUTH (con $$), TRADING_HOST y, si operas en real, SOLANA_PRIVATE_KEY
+# + LIVE_TRADING_CONFIRM=yes. Revisa config.yaml (deja dry_run: true hasta que quieras riesgo real).
 docker compose up -d --build
 ```
 
@@ -226,9 +229,10 @@ SOLANA_PRIVATE_KEY=pega_aqui_la_clave_base58_de_la_wallet_dedicada
 ```
 
 4. En `config.yaml` cambia `dry_run: true` a `dry_run: false`.
-5. Arranca de nuevo: `python -m pumpfun_bot`.
+5. En `.env` añade `LIVE_TRADING_CONFIRM=yes` (obligatorio; sin esto no arranca en vivo).
+6. Arranca de nuevo: `python -m pumpfun_bot`.
 
-Si `dry_run` es `false` y falta la clave, el bot se niega a arrancar.
+Si `dry_run` es `false` y falta la clave **o** `LIVE_TRADING_CONFIRM=yes`, el bot se niega a arrancar.
 
 Las compras y ventas reales se construyen con la API local de PumpPortal (`/api/trade-local`). La transacción se firma **en tu máquina** y se envía por tu RPC. PumpPortal no recibe la clave privada.
 
@@ -268,15 +272,17 @@ Para añadir una estrategia: crea una clase en `strategies/`, regístrala en `st
 ## Notas de seguridad
 
 - `DRY_RUN` está activo por defecto.
-- `.env` está en `.gitignore`. No lo subas a git.
+- `.env` está en `.gitignore`. No lo subas a git. En el host: `chmod 600 .env`.
 - El panel no muestra claves.
+- Auth del panel: Traefik + opcional auth aiohttp (`DASHBOARD_USER` / `DASHBOARD_PASSWORD_HASH` o `TRADING_DASHBOARD_AUTH`).
+- Live requiere `dry_run: false` + `SOLANA_PRIVATE_KEY` + `LIVE_TRADING_CONFIRM=yes`.
 - Slippage y priority fee tienen valores por defecto moderados; súbelos solo si entiendes el efecto.
 - En modo real el bot **espera confirmación** (`confirmed`/`finalized`) antes de abrir o cerrar una posición. Si una venta falla o no confirma, la posición **sigue abierta** y se reintenta con backoff; no se marca como cerrada.
 - Los montos de P&amp;L reales salen del saldo SOL/token de la transacción confirmada (incluye fees de red/priority y el efecto de la comisión PumpPortal ~0,5 %). Si no se pueden leer, se usa la estimación de curva y se marca como estimado.
 - `skip_preflight: false` (por defecto) simula la tx antes de enviarla: menos fees tirados a txs inviables, a cambio de algo más de latencia y posibles rechazos por simulación. `true` puede ayudar a aterrizar en congestión, pero el fallo puede aparecer solo al confirmar.
 - Si una tx se envía y **agota el timeout** de confirmación, el bot no abre/cierra la posición: revisa la firma en un explorador por si aterrizó tarde.
 - Las curvas con `quote_mint` distinto de SOL (create_v2 / pares custom) o modo mayhem **no se cotizan** con la fórmula clásica: el bot no abre ni marca P&amp;L con esos datos (evita PnL imposibles).
-- En DRY_RUN se descuentan fees configurables (protocolo + PumpPortal local + priority + red) y slippage a la salida.
+- En DRY_RUN se descuentan fees configurables (protocolo + PumpPortal local + priority + red) más el impacto real de la curva y un `extra_slippage_pct` pequeño (~1 %). `trading.slippage_pct` solo es tolerancia live hacia PumpPortal.
 - Para marcar outliers históricos sin borrarlos: `python -m pumpfun_bot --recompute-history` (o `python -m pumpfun_bot.recompute_history`). Usa `--recompute-history-dry-run` para solo ver el informe.
 - Cierra el bot con `Ctrl+C`. Por defecto **no** vende las posiciones abiertas al apagar; en modo real revísalas a mano.
 

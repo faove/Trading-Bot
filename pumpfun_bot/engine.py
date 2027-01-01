@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from datetime import datetime, timezone
 
@@ -11,6 +12,7 @@ import aiohttp
 
 from pumpfun_bot import messages
 from pumpfun_bot.config import AppConfig
+from pumpfun_bot.curve import bonding_curve_pda
 from pumpfun_bot.dashboard.server import DashboardServer
 from pumpfun_bot.dashboard_state import DashboardState
 from pumpfun_bot.execution.dry_run import DryRunExecutor
@@ -24,6 +26,7 @@ from pumpfun_bot.risk import current_exposure_sol
 from pumpfun_bot.rpc import SolanaRpc
 from pumpfun_bot.secrets import SecretError, load_trading_keypair
 from pumpfun_bot.sol_usdt import SolUsdtPriceFeed
+from pumpfun_bot.sources.normalize import verify_bonding_curve_for_mint
 from pumpfun_bot.sources.pumpportal import PumpPortalSource
 from pumpfun_bot.sources.replay import ReplaySource
 from pumpfun_bot.sources.solana_logs import SolanaLogsSource
@@ -99,9 +102,13 @@ class TradingEngine:
                 self.state,
                 self.config.dashboard.host,
                 self.config.dashboard.port,
+                basic_auth_user=self.config.dashboard.basic_auth_user,
+                basic_auth_password_hash=self.config.dashboard.basic_auth_password_hash,
             )
             await self.dashboard.start()
             logger.info(messages.DASHBOARD_READY.format(url=self.dashboard.url))
+            if self.config.dashboard.basic_auth_user:
+                logger.info("Auth básica del panel activada (excluye /api/health).")
             if self.config.dashboard.host not in {"127.0.0.1", "localhost", "::1"}:
                 logger.warning(
                     messages.DASHBOARD_PUBLIC_WARN.format(host=self.config.dashboard.host)
@@ -186,13 +193,33 @@ class TradingEngine:
         self._refresh_dashboard()
 
     async def _open_position(self, token: NewToken, amount_sol: float) -> None:
+        expected_curve = bonding_curve_pda(token.mint)
+        if token.bonding_curve and not verify_bonding_curve_for_mint(
+            token.mint, token.bonding_curve
+        ):
+            reason = (
+                f"bonding_curve no coincide con PDA del mint "
+                f"({token.bonding_curve} != {expected_curve})"
+            )
+            logger.warning(
+                messages.SKIP.format(
+                    symbol=token.symbol or "?",
+                    mint=token.mint,
+                    reason=reason,
+                )
+            )
+            self._record_action_feed(token=token, action="skip", reason=reason)
+            return
+        if not token.bonding_curve:
+            token.bonding_curve = expected_curve
+
         quote = None
         if self.pricer is not None:
             try:
                 quote = await self.pricer.quote_token(token)
             except Exception as exc:
                 logger.warning(messages.PRICE_FAIL.format(mint=token.mint, reason=str(exc)))
-        if quote is None or not getattr(quote, "pricing_trusted", True):
+        if quote is None or not getattr(quote, "pricing_trusted", True) or quote.complete:
             reason = (
                 (quote.reject_reason if quote is not None else "")
                 or "sin cotización confiable de la curva (no se abre posición)"
@@ -295,9 +322,11 @@ class TradingEngine:
                     quote = await self.pricer.quote_mint(position.mint)
                 except Exception as exc:
                     logger.warning(messages.PRICE_FAIL.format(mint=position.mint, reason=str(exc)))
-            trusted_quote = quote if quote is not None and quote.pricing_trusted else None
+            is_complete = bool(quote is not None and quote.complete)
+            trusted_quote = (
+                quote if quote is not None and quote.pricing_trusted and not quote.complete else None
+            )
             if trusted_quote is not None:
-                # Mark-to-market on market spot (fees applied only at realized fill).
                 market_value = market_exit_value_sol(
                     trusted_quote,
                     position.token_amount,
@@ -320,21 +349,28 @@ class TradingEngine:
                     position.current_value_sol = market_value
                     position.unrealized_pnl_sol = market_value - position.entry_sol
                     position.unrealized_pnl_pct = pnl_pct(position.entry_sol, market_value)
-            elif quote is not None and not quote.pricing_trusted:
-                logger.warning(
-                    "Precio ignorado para %s (%s): %s",
-                    position.symbol or "?",
-                    position.mint,
-                    quote.reject_reason or "cotización no confiable",
-                )
+                position.last_trusted_value_sol = float(position.current_value_sol)
+                position.last_trusted_price_sol = float(position.current_price_sol)
+                if position.status == "stuck":
+                    position.status = "open"
 
             held_seconds = self._held_seconds(position, now)
-            unquotable = trusted_quote is None
-            if unquotable and held_seconds >= self.config.trading.max_hold_seconds:
-                await self._force_close_unquoted(position, reason="sin_cotizacion")
+            if self._sell_in_backoff(position, now):
                 continue
 
-            if self._sell_in_backoff(position, now):
+            pending_sell_retry = position.sell_attempts > 0 and bool(position.last_sell_error)
+            if is_complete:
+                await self._close_position(
+                    position,
+                    "curva_completa",
+                    quote,
+                    pool="auto",
+                )
+                continue
+
+            unquotable = trusted_quote is None and not is_complete
+            if unquotable and held_seconds >= self.config.trading.max_hold_seconds:
+                await self._force_close_unquoted(position, reason="sin_cotizacion")
                 continue
 
             streak = int(self._sl_streak.get(position.position_id, 0))
@@ -343,7 +379,7 @@ class TradingEngine:
                 position.current_value_sol or position.entry_sol,
                 now,
                 self.config.trading,
-                curve_complete=bool(trusted_quote.complete) if trusted_quote is not None else False,
+                curve_complete=False,
                 current_price_sol=(
                     position.current_price_sol if trusted_quote is not None else None
                 ),
@@ -360,13 +396,17 @@ class TradingEngine:
             else:
                 self._sl_streak[position.position_id] = 0
 
-            pending_sell_retry = position.sell_attempts > 0 and bool(position.last_sell_error)
             if signal.should_exit or pending_sell_retry:
-                if trusted_quote is None:
-                    # Quotable exits need a trusted curve; force-close handles stuck ones.
+                if trusted_quote is None and not pending_sell_retry:
                     continue
                 exit_reason = signal.reason if signal.should_exit else "reintento_venta"
-                await self._close_position(position, exit_reason, trusted_quote)
+                pool = "auto" if position.status == "stuck" else None
+                await self._close_position(
+                    position,
+                    exit_reason,
+                    trusted_quote or quote,
+                    pool=pool,
+                )
         self._refresh_dashboard()
 
     def _held_seconds(self, position: Position, now: datetime) -> float:
@@ -376,11 +416,34 @@ class TradingEngine:
             return 0.0
         return max((now - opened).total_seconds(), 0.0)
 
+    def _exit_sol_for_unquoted(self, position: Position) -> float:
+        """Last trustworthy MTM, else 0 (-100%) when never quoted."""
+        if position.last_trusted_value_sol is not None:
+            return float(position.last_trusted_value_sol)
+        return 0.0
+
     async def _force_close_unquoted(self, position: Position, reason: str = "sin_cotizacion") -> None:
-        """Close an unquotable/expired position so it frees exposure (dry_run + live bookkeeping)."""
-        exit_sol = float(position.current_value_sol or 0.0)
+        """Dry-run: book a loss at last trusted value (or -100%). Live: attempt sell / mark stuck."""
+        if not position.dry_run:
+            await self._close_position(position, reason, None, pool="auto")
+            if position.position_id in self.positions:
+                position.status = "stuck"
+                self.history.upsert_position(position)
+                self._record_position_feed(
+                    position,
+                    action="stuck",
+                    reason=f"venta fallida; posición retenida ({reason})",
+                )
+                logger.error(
+                    "Posición STUCK en vivo %s (%s): no se pudo vender; se sigue reintentando",
+                    position.symbol or "?",
+                    position.mint,
+                )
+            return
+
+        exit_sol = self._exit_sol_for_unquoted(position)
         pnl_sol = exit_sol - position.entry_sol
-        pnl_percent = pnl_pct(position.entry_sol, exit_sol) if position.entry_sol else 0.0
+        pnl_percent = pnl_pct(position.entry_sol, exit_sol) if position.entry_sol else -100.0
         trade = ClosedTrade(
             position_id=position.position_id,
             bot_id=position.bot_id,
@@ -395,7 +458,7 @@ class TradingEngine:
             exit_reason=reason,
             opened_at=position.opened_at,
             closed_at=iso_now(),
-            dry_run=position.dry_run,
+            dry_run=True,
             buy_signature=position.buy_signature,
             sell_signature="",
             fees_sol=0.0,
@@ -417,12 +480,10 @@ class TradingEngine:
         self._record_position_feed(position, action="force_close", reason=reason)
 
     async def _sweep_stuck_positions_on_startup(self) -> None:
-        """On boot, force-close open positions that are already past max_hold and unquotable."""
+        """On boot, resolve open positions that are past max_hold and unquotable/complete."""
         now = datetime.now(timezone.utc)
         for position in list(self.positions.values()):
             held = self._held_seconds(position, now)
-            if held < self.config.trading.max_hold_seconds:
-                continue
             quote = None
             if self.pricer is not None:
                 try:
@@ -431,8 +492,11 @@ class TradingEngine:
                     logger.warning(
                         messages.PRICE_FAIL.format(mint=position.mint, reason=str(exc))
                     )
-            trusted = quote is not None and quote.pricing_trusted
-            if not trusted:
+            if quote is not None and quote.complete:
+                await self._close_position(position, "curva_completa", quote, pool="auto")
+                continue
+            trusted = quote is not None and quote.pricing_trusted and not quote.complete
+            if held >= self.config.trading.max_hold_seconds and not trusted:
                 await self._force_close_unquoted(position, reason="sin_cotizacion")
 
     def _sell_in_backoff(self, position: Position, now: datetime) -> bool:
@@ -470,9 +534,84 @@ class TradingEngine:
             reason=f"reintento en {delay:.0f}s: {reason}",
         )
 
-    async def _close_position(self, position: Position, reason: str, quote) -> None:
+    async def _close_position(
+        self,
+        position: Position,
+        reason: str,
+        quote,
+        *,
+        pool: str | None = None,
+    ) -> None:
+        # Dry-run complete/unquoted without usable reserves: book last trusted / 0.
+        if (
+            position.dry_run
+            and (
+                quote is None
+                or (
+                    not getattr(quote, "pricing_trusted", False)
+                    and not getattr(quote, "complete", False)
+                )
+                or (
+                    getattr(quote, "complete", False)
+                    and float(getattr(quote, "virtual_sol_reserves", 0) or 0) <= 0
+                )
+            )
+        ):
+            exit_sol = self._exit_sol_for_unquoted(position)
+            pnl_sol = exit_sol - position.entry_sol
+            pnl_percent = pnl_pct(position.entry_sol, exit_sol) if position.entry_sol else -100.0
+            trade = ClosedTrade(
+                position_id=position.position_id,
+                bot_id=position.bot_id,
+                mint=position.mint,
+                name=position.name,
+                symbol=position.symbol,
+                entry_sol=position.entry_sol,
+                exit_sol=exit_sol,
+                token_amount=position.token_amount,
+                pnl_sol=pnl_sol,
+                pnl_pct=pnl_percent,
+                exit_reason=reason,
+                opened_at=position.opened_at,
+                closed_at=iso_now(),
+                dry_run=True,
+                buy_signature=position.buy_signature,
+                sell_signature="",
+                fees_sol=0.0,
+            )
+            self.history.record_closed_trade(trade)
+            self.state.add_trade(trade)
+            self.state.append_pnl_point(trade.closed_at, trade.pnl_sol)
+            self.positions.pop(position.position_id, None)
+            self._sl_streak.pop(position.position_id, None)
+            logger.warning(
+                "Cierre dry_run sin fill %s (%s): %s | exit=%.6f pnl=%.6f (%.2f%%)",
+                position.symbol or "?",
+                position.mint,
+                reason,
+                exit_sol,
+                pnl_sol,
+                pnl_percent,
+            )
+            return
+
         try:
-            fill = await self.executor.sell(position, quote)
+            fill = await self.executor.sell(position, quote, pool=pool)
+        except TypeError:
+            # Older executor stubs in tests may not accept pool=.
+            try:
+                fill = await self.executor.sell(position, quote)
+            except Exception as exc:
+                fail_reason = str(exc)
+                logger.error(
+                    messages.SELL_FAIL.format(
+                        symbol=position.symbol or "?",
+                        mint=position.mint,
+                        reason=fail_reason,
+                    )
+                )
+                self._schedule_sell_retry(position, fail_reason)
+                return
         except Exception as exc:
             fail_reason = str(exc)
             logger.error(
@@ -482,15 +621,28 @@ class TradingEngine:
                     reason=fail_reason,
                 )
             )
-            # Never mark closed / stop watching when the live sell did not confirm.
             self._schedule_sell_retry(position, fail_reason)
             return
         position.sell_attempts = 0
         position.next_sell_after = ""
         position.last_sell_error = ""
+        position.status = "open"
         fees_sol = float(fill.fee_sol or 0.0)
         pnl_sol = fill.amount_sol - position.entry_sol
         pnl_percent = pnl_pct(position.entry_sol, fill.amount_sol)
+        if reason == "take_profit" and pnl_sol < 0:
+            market_pct = 0.0
+            if position.entry_price_sol > 0 and position.current_price_sol > 0:
+                market_pct = price_pnl_pct(position.entry_price_sol, position.current_price_sol)
+            logger.warning(
+                "take_profit con P&L realizado negativo %s (%s): "
+                "market_pnl=%.2f%% realized=%.6f SOL (fees=%.6f) — fees > ganancia de mercado",
+                position.symbol or "?",
+                position.mint,
+                market_pct,
+                pnl_sol,
+                fees_sol,
+            )
         trade = ClosedTrade(
             position_id=position.position_id,
             bot_id=position.bot_id,
@@ -560,6 +712,12 @@ class TradingEngine:
                     fees=self.config.fees,
                 )
             else:
+                confirm = (os.environ.get("LIVE_TRADING_CONFIRM") or "").strip().lower()
+                if confirm != "yes":
+                    raise SystemExit(
+                        "LIVE_TRADING_CONFIRM=yes es obligatorio cuando dry_run=false. "
+                        "Sin esa confirmación explícita el bot no opera con dinero real."
+                    )
                 try:
                     keypair = load_trading_keypair()
                 except SecretError as exc:
@@ -765,6 +923,7 @@ class TradingEngine:
             for position in self.positions.values()
             if bool(position.dry_run) == bool(self.config.dry_run)
         ]
+        stuck_count = sum(1 for position in open_positions if position.status == "stuck")
         realized = self.history.realized_pnl_sol(
             self.config.bot.id,
             dry_run=self.config.dry_run,
@@ -787,6 +946,7 @@ class TradingEngine:
             status="detenido" if self._stop.is_set() else "en_ejecucion",
             dry_run=self.config.dry_run,
             open_positions=len(open_positions),
+            stuck_positions=stuck_count,
             exposure_sol=current_exposure_sol(open_positions),
             realized_pnl_sol=realized,
             unrealized_pnl_sol=unrealized,

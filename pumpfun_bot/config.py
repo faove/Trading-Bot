@@ -113,6 +113,8 @@ class FeeConfig:
     pumpportal_local_fee_bps: int = 50
     # Typical signature base fee (~5000 lamports).
     base_network_fee_sol: float = 0.000005
+    # Small dry-run haircut on top of constant-product impact (NOT trading.slippage_pct).
+    extra_slippage_pct: float = 1.0
 
 
 @dataclass
@@ -130,6 +132,10 @@ class DashboardConfig:
     host: str = "127.0.0.1"
     port: int = 8787
     sol_price_refresh_seconds: float = 45.0
+    # Optional app-level basic auth (protects against other containers on the docker net).
+    # Prefer DASHBOARD_USER + DASHBOARD_PASSWORD_HASH, or TRADING_DASHBOARD_AUTH=user:hash.
+    basic_auth_user: str = ""
+    basic_auth_password_hash: str = ""
 
 
 @dataclass
@@ -187,6 +193,7 @@ class AppConfig:
                 "pump_protocol_fee_bps": self.fees.pump_protocol_fee_bps,
                 "pumpportal_local_fee_bps": self.fees.pumpportal_local_fee_bps,
                 "base_network_fee_sol": self.fees.base_network_fee_sol,
+                "extra_slippage_pct": self.fees.extra_slippage_pct,
             },
             "pricing": {
                 "min_virtual_sol_reserves": self.pricing.min_virtual_sol_reserves,
@@ -200,8 +207,27 @@ class AppConfig:
                 "host": self.dashboard.host,
                 "port": self.dashboard.port,
                 "sol_price_refresh_seconds": self.dashboard.sol_price_refresh_seconds,
+                "basic_auth_enabled": bool(self.dashboard.basic_auth_user),
             },
         }
+
+
+def _dashboard_auth_from_env() -> dict[str, str]:
+    """Resolve optional app-level basic auth from env."""
+    user = (os.environ.get("DASHBOARD_USER") or "").strip()
+    password_hash = (os.environ.get("DASHBOARD_PASSWORD_HASH") or "").strip()
+    combined = (os.environ.get("TRADING_DASHBOARD_AUTH") or "").strip()
+    if (not user or not password_hash) and combined and ":" in combined:
+        # Traefik-style user:hash (hash may contain ':'; keep first split only).
+        left, right = combined.split(":", 1)
+        user = user or left.strip()
+        password_hash = password_hash or right.strip()
+    # Compose often escapes bcrypt $ as $$ — normalize for Python bcrypt.
+    password_hash = password_hash.replace("$$", "$")
+    return {
+        "basic_auth_user": user,
+        "basic_auth_password_hash": password_hash,
+    }
 
 
 def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = ".env") -> AppConfig:
@@ -314,6 +340,7 @@ def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = 
             pump_protocol_fee_bps=_as_int(fees_raw.get("pump_protocol_fee_bps"), 95),
             pumpportal_local_fee_bps=_as_int(fees_raw.get("pumpportal_local_fee_bps"), 50),
             base_network_fee_sol=_as_float(fees_raw.get("base_network_fee_sol"), 0.000005),
+            extra_slippage_pct=_as_float(fees_raw.get("extra_slippage_pct"), 1.0),
         ),
         pricing=PricingConfig(
             min_virtual_sol_reserves=_as_float(
@@ -333,6 +360,7 @@ def load_config(path: str | Path = "config.yaml", env_file: str | Path | None = 
             sol_price_refresh_seconds=_as_float(
                 dashboard_raw.get("sol_price_refresh_seconds"), 45.0
             ),
+            **_dashboard_auth_from_env(),
         ),
         history=HistoryConfig(
             sqlite_path=str(history_raw.get("sqlite_path") or "data/trades.sqlite"),

@@ -62,6 +62,9 @@ fees:
   # PumpPortal Local Transaction API: 0.5%.
   pumpportal_local_fee_bps: 50
   base_network_fee_sol: 0.000005
+  # Dry-run only: small haircut on top of constant-product impact.
+  # trading.slippage_pct is a live max tolerance sent to PumpPortal, NOT a simulated cost.
+  extra_slippage_pct: 1
 
 # Reject impossible / non-SOL curve quotes before open or mark-to-market.
 pricing:

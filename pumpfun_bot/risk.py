@@ -6,8 +6,14 @@ from pumpfun_bot.config import TradingConfig
 from pumpfun_bot.models import Position
 
 
+def _counts_toward_exposure(position: Position) -> bool:
+    return position.status in {"open", "stuck"}
+
+
 def current_exposure_sol(positions: list[Position]) -> float:
-    return sum(position.entry_sol for position in positions if position.status == "open")
+    return sum(
+        position.entry_sol for position in positions if _counts_toward_exposure(position)
+    )
 
 
 def can_open_position(
@@ -16,7 +22,9 @@ def can_open_position(
     trading: TradingConfig,
     mint: str,
 ) -> str | None:
-    open_positions = [position for position in positions if position.status == "open"]
+    open_positions = [
+        position for position in positions if _counts_toward_exposure(position)
+    ]
     if any(position.mint == mint for position in open_positions):
         return "ya hay una posición abierta en este token"
     if len(open_positions) >= trading.max_open_positions:

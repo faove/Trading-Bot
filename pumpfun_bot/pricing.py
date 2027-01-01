@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from pumpfun_bot.config import PricingConfig
-from pumpfun_bot.curve import (
-    bonding_curve_pda,
-    decode_curve_account,
-    quote_from_ui_reserves,
-    validate_sol_curve_quote,
-)
+from pumpfun_bot.curve import bonding_curve_pda, decode_curve_account, validate_sol_curve_quote
 from pumpfun_bot.models import CurveQuote, NewToken
 from pumpfun_bot.rpc import SolanaRpc
 
@@ -22,10 +18,22 @@ class CurvePricer:
         self,
         rpc: SolanaRpc,
         pricing: PricingConfig | None = None,
+        *,
+        fetch_attempts: int = 3,
+        fetch_backoff_seconds: float = 0.15,
     ) -> None:
         self.rpc = rpc
         self.pricing = pricing or PricingConfig()
+        self.fetch_attempts = max(int(fetch_attempts), 1)
+        self.fetch_backoff_seconds = max(float(fetch_backoff_seconds), 0.0)
         self._last_good: dict[str, CurveQuote] = {}
+        self._reject_logged_mints: set[str] = set()
+
+    def _log_reject_once(self, mint: str, reason: str) -> None:
+        if mint in self._reject_logged_mints:
+            return
+        self._reject_logged_mints.add(mint)
+        logger.warning("Cotización rechazada para %s: %s", mint, reason or "no confiable")
 
     def _sanitize(self, quote: CurveQuote) -> CurveQuote | None:
         cfg = self.pricing
@@ -36,6 +44,12 @@ class CurvePricer:
             quote.pricing_trusted = False
             quote.reject_reason = quote.reject_reason or "modo mayhem"
         previous = self._last_good.get(quote.mint)
+        # Complete/migrated curves are returned (untrusted) so exits can fire.
+        if quote.complete:
+            quote.pricing_trusted = False
+            quote.reject_reason = quote.reject_reason or "curva completa / migrada"
+            self._log_reject_once(quote.mint, quote.reject_reason)
+            return quote
         quote = validate_sol_curve_quote(
             quote,
             min_virtual_sol=cfg.min_virtual_sol_reserves,
@@ -46,51 +60,61 @@ class CurvePricer:
         if quote.pricing_trusted:
             self._last_good[quote.mint] = quote
             return quote
-        logger.warning(
-            "Cotización rechazada para %s: %s",
-            quote.mint,
-            quote.reject_reason or "no confiable",
-        )
+        self._log_reject_once(quote.mint, quote.reject_reason or "no confiable")
+        return None
+
+    async def _fetch_account(self, address: str) -> bytes | None:
+        delay = self.fetch_backoff_seconds
+        last_exc: Exception | None = None
+        for attempt in range(self.fetch_attempts):
+            try:
+                data = await self.rpc.get_account_base64(address)
+                if data:
+                    return data
+            except Exception as exc:
+                last_exc = exc
+                logger.debug(
+                    "curve account fetch failed for %s (attempt %s/%s): %s",
+                    address,
+                    attempt + 1,
+                    self.fetch_attempts,
+                    exc,
+                )
+            if attempt + 1 < self.fetch_attempts and delay > 0:
+                await asyncio.sleep(delay)
+                delay *= 2
+        if last_exc is not None:
+            logger.debug("curve account fetch exhausted for %s: %s", address, last_exc)
         return None
 
     async def quote_mint(self, mint: str, curve_address: str | None = None) -> CurveQuote | None:
         address = curve_address or bonding_curve_pda(mint)
-        data = await self.rpc.get_account_base64(address)
+        data = await self._fetch_account(address)
         if not data:
             return None
         quote = decode_curve_account(data, mint)
         return self._sanitize(quote)
 
     async def quote_token(self, token: NewToken) -> CurveQuote | None:
-        """Prefer on-chain reserves. Never WS-fallback when on-chain exists but is untrusted."""
-        address = token.bonding_curve or bonding_curve_pda(token.mint)
-        try:
-            data = await self.rpc.get_account_base64(address)
-        except Exception as exc:
-            logger.debug("curve account fetch failed for %s: %s", token.mint, exc)
-            data = None
-
-        if data:
-            try:
-                on_chain = decode_curve_account(data, token.mint)
-            except Exception as exc:
-                logger.debug("curve decode failed for %s: %s", token.mint, exc)
-                return None
-            trusted = self._sanitize(on_chain)
-            if trusted is not None:
-                return trusted
-            # Account exists but is non-SOL / mayhem / impossible — do NOT use WS defaults.
-            return None
-
-        # Missing on-chain account: optional launch-time WS reserves only.
-        if token.is_mayhem_mode and self.pricing.reject_mayhem:
-            return None
-        if token.virtual_sol_reserves > 0 and token.virtual_token_reserves > 0:
-            fallback = quote_from_ui_reserves(
+        """On-chain only. Never fall back to WS/default reserves for entry pricing."""
+        expected = bonding_curve_pda(token.mint)
+        if token.bonding_curve and token.bonding_curve != expected:
+            self._log_reject_once(
                 token.mint,
-                token.virtual_sol_reserves,
-                token.virtual_token_reserves,
-                is_mayhem_mode=bool(token.is_mayhem_mode),
+                f"bonding_curve no coincide con PDA ({token.bonding_curve} != {expected})",
             )
-            return self._sanitize(fallback)
-        return None
+            return None
+        address = expected
+        data = await self._fetch_account(address)
+        if not data:
+            self._log_reject_once(token.mint, "curva on-chain ilegible tras reintentos")
+            return None
+        try:
+            on_chain = decode_curve_account(data, token.mint)
+        except Exception as exc:
+            self._log_reject_once(token.mint, f"decode fallido: {exc}")
+            return None
+        return self._sanitize(on_chain)
+
+    def last_good(self, mint: str) -> CurveQuote | None:
+        return self._last_good.get(mint)
