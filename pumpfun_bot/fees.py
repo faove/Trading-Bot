@@ -56,9 +56,30 @@ def simulate_buy_with_fees(
         priority_fee_sol=float(trading.priority_fee_sol),
         network_fee_sol=float(fees.base_network_fee_sol),
     )
-    total_spent = amount_sol + breakdown.platform_fee_sol + breakdown.priority_fee_sol + breakdown.network_fee_sol
-    avg = (total_spent / tokens_out) if tokens_out else 0.0
+    total_spent = (
+        amount_sol
+        + breakdown.platform_fee_sol
+        + breakdown.priority_fee_sol
+        + breakdown.network_fee_sol
+    )
+    # Execution average uses principal only (fees are tracked separately).
+    avg = (amount_sol / tokens_out) if tokens_out else 0.0
     return tokens_out, avg, breakdown, total_spent
+
+
+def market_exit_value_sol(
+    quote: CurveQuote,
+    token_amount: float,
+    *,
+    protocol_fee_bps: int,
+) -> float:
+    """Curve exit value with protocol fee only (no platform/priority/slippage)."""
+    return simulate_sell_sol(
+        quote.virtual_sol_reserves,
+        quote.virtual_token_reserves,
+        token_amount,
+        fee_bps=int(protocol_fee_bps),
+    )
 
 
 def simulate_sell_with_fees(

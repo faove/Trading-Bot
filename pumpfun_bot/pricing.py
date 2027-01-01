@@ -62,13 +62,27 @@ class CurvePricer:
         return self._sanitize(quote)
 
     async def quote_token(self, token: NewToken) -> CurveQuote | None:
+        """Prefer on-chain reserves. Never WS-fallback when on-chain exists but is untrusted."""
+        address = token.bonding_curve or bonding_curve_pda(token.mint)
         try:
-            quote = await self.quote_mint(token.mint, token.bonding_curve or None)
-            if quote is not None:
-                return quote
+            data = await self.rpc.get_account_base64(address)
         except Exception as exc:
-            logger.debug("curve quote failed for %s: %s", token.mint, exc)
-        # Never fall back to websocket reserves for mayhem / unknown quote assets.
+            logger.debug("curve account fetch failed for %s: %s", token.mint, exc)
+            data = None
+
+        if data:
+            try:
+                on_chain = decode_curve_account(data, token.mint)
+            except Exception as exc:
+                logger.debug("curve decode failed for %s: %s", token.mint, exc)
+                return None
+            trusted = self._sanitize(on_chain)
+            if trusted is not None:
+                return trusted
+            # Account exists but is non-SOL / mayhem / impossible — do NOT use WS defaults.
+            return None
+
+        # Missing on-chain account: optional launch-time WS reserves only.
         if token.is_mayhem_mode and self.pricing.reject_mayhem:
             return None
         if token.virtual_sol_reserves > 0 and token.virtual_token_reserves > 0:
