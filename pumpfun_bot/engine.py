@@ -69,12 +69,15 @@ class TradingEngine:
         self._owns_sol_price_feed = sol_price_feed is None
         self.dashboard: DashboardServer | None = None
         self.started_at = iso_now()
+        self._screening_engine = None
 
     def request_stop(self) -> None:
         self._stop.set()
         source = self.source
         if source is not None and hasattr(source, "stop"):
             source.stop()
+        if self._screening_engine is not None:
+            self._screening_engine.request_stop()
 
     async def run(self, duration_seconds: float | None = None) -> None:
         self._register_bot(status="arrancando")
@@ -119,6 +122,9 @@ class TradingEngine:
         await self._refresh_sol_price()
         monitor = asyncio.create_task(self._monitor_positions(), name="position-monitor")
         price_task = asyncio.create_task(self._sol_price_loop(), name="sol-usdt-price")
+        screening_task = asyncio.create_task(
+            self._run_screening_sidecar(), name="paper-screening"
+        )
         stopper = None
         if duration_seconds and duration_seconds > 0:
             stopper = asyncio.create_task(self._stop_after(duration_seconds), name="duration-stop")
@@ -149,12 +155,16 @@ class TradingEngine:
                 await asyncio.gather(pending_next, return_exceptions=True)
             await event_iter.aclose()
             self.request_stop()
+            if self._screening_engine is not None:
+                self._screening_engine.request_stop()
             monitor.cancel()
             price_task.cancel()
+            screening_task.cancel()
             if stopper is not None:
                 stopper.cancel()
             await asyncio.gather(monitor, return_exceptions=True)
             await asyncio.gather(price_task, return_exceptions=True)
+            await asyncio.gather(screening_task, return_exceptions=True)
             if stopper is not None:
                 await asyncio.gather(stopper, return_exceptions=True)
             await self._shutdown()
@@ -940,7 +950,7 @@ class TradingEngine:
             dry_run=self.config.dry_run,
             include_invalid=False,
         )
-        self.state.set_positions(open_positions)
+        self.state.set_bot_positions(self.config.bot.id, open_positions)
         self.state.update_bot(
             self.config.bot.id,
             status="detenido" if self._stop.is_set() else "en_ejecucion",
@@ -982,6 +992,48 @@ class TradingEngine:
                 break
             except asyncio.TimeoutError:
                 await self._refresh_sol_price()
+
+    async def _run_screening_sidecar(self) -> None:
+        """Co-run paper trending screener when screening.enabled (never signs)."""
+        if not self.config.screening.enabled:
+            return
+        if not self.config.screening.paper_only:
+            logger.error(
+                "screening.paper_only=false rechazado; el sidecar solo corre en paper."
+            )
+            return
+        from pumpfun_bot.screening.engine import PaperScreeningEngine
+
+        sol_provider = None
+        if self.sol_price_feed is not None:
+            feed = self.sol_price_feed
+
+            def sol_provider() -> float | None:
+                quote = feed.cached_quote()
+                if not quote.available or quote.usdt is None:
+                    return None
+                try:
+                    value = float(quote.usdt)
+                except (TypeError, ValueError):
+                    return None
+                return value if value > 0 else None
+
+        engine = PaperScreeningEngine(
+            self.config.screening,
+            state=self.state,
+            sol_usd_provider=sol_provider,
+        )
+        self._screening_engine = engine
+        logger.info(
+            "Sidecar PAPER screening activo bot_id=%s db=%s",
+            self.config.screening.bot_id,
+            self.config.screening.sqlite_path,
+        )
+        try:
+            await engine.run()
+        except asyncio.CancelledError:
+            engine.request_stop()
+            raise
 
     async def _shutdown(self) -> None:
         logger.info(messages.SHUTDOWN.format(open_positions=len(self.positions)))

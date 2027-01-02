@@ -104,9 +104,9 @@ def resolve_sqlite_path(configured: str | Path, dry_run: bool) -> Path:
 class TradeHistory:
     def __init__(self, path: str) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
+        from pumpfun_bot.dbutil import connect_sqlite
+
+        self._conn = connect_sqlite(self.path)
         self._conn.executescript(SCHEMA)
         self._migrate()
         self._conn.commit()

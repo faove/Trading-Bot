@@ -238,9 +238,60 @@ Las compras y ventas reales se construyen con la API local de PumpPortal (`/api/
 
 ---
 
+## Paper screening (trending pump.fun, solo simulación)
+
+Módulo **opt-in** y **paper-only**: descubre tokens trending de pump.fun (Jupiter), confirma con DexScreener, aplica filtros de riesgo, puntúa y simula entradas/salidas. **No firma transacciones ni usa wallet.**
+
+No cambia el bot de lanzamientos ni el modo live. Por defecto `screening.enabled: false`.
+
+### Cómo ejecutarlo
+
+```bash
+source .venv/bin/activate
+# Un ciclo corto de humo (APIs públicas reales, sin trades reales):
+python -m pumpfun_bot --paper-screen --duration 90
+
+# O el entrypoint dedicado:
+python -m pumpfun_bot.screening --duration 90
+
+# Ventana Jupiter 24h:
+python -m pumpfun_bot --paper-screen --screening-window 24h
+```
+
+Variables opcionales en `.env` (nunca pongas secretos en el YAML):
+
+| Variable | Efecto |
+| --- | --- |
+| `SCREENING_ENABLED` | Marca el bloque como activo en config (sigue haciendo falta `--paper-screen`) |
+| `SCREENING_WINDOW` | `1h` / `24h` / etc. |
+| `SCREENING_POSITION_SIZE_SOL` | Tamaño simulado por entrada |
+| `SCREENING_PAPER_ONLY` | Forzado a `true` por el cargador de config |
+
+### Umbrales (config.yaml → `screening`)
+
+| Clave | Default | Significado |
+| --- | --- | --- |
+| `filters.min_liquidity_usd` | `30000` | Liquidez mínima USD |
+| `filters.min_liquidity_mcap_pct` | `5` | Liquidez mínima como % del mcap |
+| `filters.max_volume_liquidity_ratio_24h` | `30` | Rechaza volumen 24h absurdo vs liquidez |
+| `filters.max_top10_holders_pct` | `30` | Concentración de holders (Jupiter audit) |
+| `filters.max_dev_prior_launches` | `10` | `audit.devMints` del creador |
+| `filters.min_pair_age_minutes` | `30` | Edad mínima del par DexScreener |
+| `scoring.min_score_to_enter` | `45` | Score mínimo para abrir paper |
+| `exits.take_profit_pct` | `50` | TP; vende `take_profit_sell_fraction` (0.5) |
+| `exits.stop_loss_pct` | `25` | Stop loss |
+| `exits.trailing_stop_pct` | `20` | Trailing desde el máximo |
+| `sqlite_path` | `data/screening.paper.sqlite` | Historial paper + rechazos + resúmenes |
+
+Cada token descartado se registra con motivo. Los resúmenes periódicos incluyen win rate, P&amp;L medio y total.
+
+Las peticiones HTTP van **en serie** con backoff ante 429/5xx. DexScreener a veces no incluye `boosts.active`; si falta, se trata como 0 y solo se penaliza cuando aparece.
+
+---
+
 ## Tests
 
-Los tests de filtros, riesgo, salidas, curva y estrategia **no usan red**:
+Los tests de filtros, riesgo, salidas, curva, estrategia y **screening paper** **no usan red**:
 
 ```bash
 pip install -r requirements-dev.txt
@@ -256,6 +307,7 @@ pumpfun_bot/
   sources/         # PumpPortal, logs de Solana, replay
   strategies/      # launch_sniper; añade más aquí
   execution/       # dry_run y live
+  screening/       # paper trending screener (Jupiter + DexScreener)
   dashboard/       # panel local en español + gráficos Lightweight Charts
   engine.py        # bucle principal
   exits.py         # take-profit, stop-loss, tiempo

@@ -48,45 +48,70 @@ class DashboardState:
             self._updated_at = iso_now()
 
     def set_positions(self, positions: list[Position]) -> None:
-        now = unix_seconds(iso_now())
+        """Replace the entire open-position set (single-bot / tests)."""
         with self._lock:
-            self._positions = {position.position_id: position.to_dict() for position in positions}
-            open_ids = set(self._positions)
-            for position in positions:
-                series = self._price_series.setdefault(position.position_id, [])
-                price = float(position.current_price_sol or position.entry_price_sol or 0.0)
-                entry_price = float(position.entry_price_sol or 0.0)
-                # Never chart a literal zero (looks like a crash to 0.00); keep last good.
-                if not series and position.opened_at and entry_price > 0:
-                    append_price_sample(
-                        series,
-                        time=unix_seconds(position.opened_at),
-                        price_sol=entry_price,
-                    )
-                if price > 0:
-                    append_price_sample(series, time=now, price_sol=price)
-                bot = self._bots.get(position.bot_id) or {}
-                levels = price_levels(
-                    entry_sol=float(position.entry_sol),
-                    token_amount=float(position.token_amount),
-                    entry_price_sol=float(position.entry_price_sol),
-                    take_profit_pct=float(bot.get("take_profit_pct") or 25.0),
-                    stop_loss_pct=float(bot.get("stop_loss_pct") or 15.0),
+            self._positions = {}
+            self._ingest_positions_locked(positions, replace_series=True)
+
+    def set_bot_positions(self, bot_id: str, positions: list[Position]) -> None:
+        """Replace only one bot's open positions; keep other bots intact."""
+        with self._lock:
+            stale_ids = [
+                pid
+                for pid, raw in self._positions.items()
+                if raw.get("bot_id") == bot_id
+            ]
+            for pid in stale_ids:
+                self._positions.pop(pid, None)
+                self._price_series.pop(pid, None)
+                self._position_meta.pop(pid, None)
+            self._ingest_positions_locked(positions, replace_series=False)
+
+    def _ingest_positions_locked(
+        self,
+        positions: list[Position],
+        *,
+        replace_series: bool,
+    ) -> None:
+        now = unix_seconds(iso_now())
+        for position in positions:
+            self._positions[position.position_id] = position.to_dict()
+            series = self._price_series.setdefault(position.position_id, [])
+            price = float(position.current_price_sol or position.entry_price_sol or 0.0)
+            entry_price = float(position.entry_price_sol or 0.0)
+            # Never chart a literal zero (looks like a crash to 0.00); keep last good.
+            if not series and position.opened_at and entry_price > 0:
+                append_price_sample(
+                    series,
+                    time=unix_seconds(position.opened_at),
+                    price_sol=entry_price,
                 )
-                self._position_meta[position.position_id] = {
-                    "position_id": position.position_id,
-                    "mint": position.mint,
-                    "symbol": position.symbol,
-                    "name": position.name,
-                    "opened_at": position.opened_at,
-                    "entry_sol": position.entry_sol,
-                    **levels,
-                }
+            if price > 0:
+                append_price_sample(series, time=now, price_sol=price)
+            bot = self._bots.get(position.bot_id) or {}
+            levels = price_levels(
+                entry_sol=float(position.entry_sol),
+                token_amount=float(position.token_amount),
+                entry_price_sol=float(position.entry_price_sol),
+                take_profit_pct=float(bot.get("take_profit_pct") or 25.0),
+                stop_loss_pct=float(bot.get("stop_loss_pct") or 15.0),
+            )
+            self._position_meta[position.position_id] = {
+                "position_id": position.position_id,
+                "mint": position.mint,
+                "symbol": position.symbol,
+                "name": position.name,
+                "opened_at": position.opened_at,
+                "entry_sol": position.entry_sol,
+                **levels,
+            }
+        if replace_series:
+            open_ids = set(self._positions)
             stale = [pid for pid in self._price_series if pid not in open_ids]
             for pid in stale:
                 self._price_series.pop(pid, None)
                 self._position_meta.pop(pid, None)
-            self._updated_at = iso_now()
+        self._updated_at = iso_now()
 
     def add_trade(self, trade: ClosedTrade) -> None:
         with self._lock:
