@@ -82,6 +82,10 @@ async def _run_paper_screen(args: argparse.Namespace) -> None:
     config.screening.paper_only = True
     if args.screening_window:
         config.screening.window = args.screening_window
+    if args.no_dashboard:
+        config.dashboard.enabled = False
+    if args.dashboard_port:
+        config.dashboard.port = args.dashboard_port
     if args.duration and args.duration > 0:
         # Slightly faster loops help short smoke runs.
         config.screening.scan_interval_seconds = min(
@@ -99,9 +103,36 @@ async def _run_paper_screen(args: argparse.Namespace) -> None:
         config.screening.window,
     )
 
+    from pumpfun_bot.dashboard.server import DashboardServer
+    from pumpfun_bot.dashboard_state import DashboardState
     from pumpfun_bot.screening.engine import PaperScreeningEngine
+    from pumpfun_bot.sol_usdt import SolUsdtPriceFeed
 
-    engine = PaperScreeningEngine(config.screening)
+    state = DashboardState()
+    sol_feed = SolUsdtPriceFeed(
+        refresh_seconds=config.dashboard.sol_price_refresh_seconds
+    )
+    dashboard = None
+    if config.dashboard.enabled:
+        dashboard = DashboardServer(
+            state,
+            config.dashboard.host,
+            config.dashboard.port,
+            basic_auth_user=config.dashboard.basic_auth_user,
+            basic_auth_password_hash=config.dashboard.basic_auth_password_hash,
+        )
+        await dashboard.start()
+        logger.info(messages.DASHBOARD_READY.format(url=dashboard.url))
+
+    engine = PaperScreeningEngine(
+        config.screening,
+        state=state,
+        sol_usd_provider=lambda: (
+            float(sol_feed.cached_quote().usdt)
+            if sol_feed.cached_quote().available and sol_feed.cached_quote().usdt
+            else None
+        ),
+    )
     loop = asyncio.get_running_loop()
 
     def _handle_signal() -> None:
@@ -115,7 +146,14 @@ async def _run_paper_screen(args: argparse.Namespace) -> None:
             pass
 
     duration = args.duration if args.duration and args.duration > 0 else None
-    await engine.run(duration_seconds=duration)
+    try:
+        await sol_feed.refresh()
+        state.set_sol_price(sol_feed.cached_quote())
+        await engine.run(duration_seconds=duration)
+    finally:
+        if dashboard is not None:
+            await dashboard.stop()
+        await sol_feed.close()
 
 
 async def _run(args: argparse.Namespace) -> None:

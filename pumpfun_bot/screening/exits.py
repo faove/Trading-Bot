@@ -49,7 +49,7 @@ def evaluate_paper_exit(
         now = now.replace(tzinfo=timezone.utc)
     held = (now - opened).total_seconds()
 
-    if held >= config.max_hold_seconds:
+    if held >= config.hold_limit_seconds:
         return PaperExitSignal(
             True,
             reason="tiempo_maximo",
@@ -61,6 +61,7 @@ def evaluate_paper_exit(
     if held < config.min_hold_seconds:
         return PaperExitSignal(False, pnl_pct=pnl)
 
+    # Hard stop vs entry (always).
     if pnl <= -abs(config.stop_loss_pct):
         return PaperExitSignal(
             True,
@@ -70,44 +71,48 @@ def evaluate_paper_exit(
             close_position=True,
         )
 
-    peak = max(position.high_water_price_sol, position.entry_price_sol, current_price_sol)
-    if peak > 0:
-        drawdown_from_peak = ((current_price_sol - peak) / peak) * 100.0
-        if drawdown_from_peak <= -abs(config.trailing_stop_pct):
+    # After partial TP: honor breakeven floor and trail the remainder only.
+    if position.take_profit_taken:
+        floor = position.stop_price_sol or position.entry_price_sol
+        if floor > 0 and current_price_sol <= floor:
             return PaperExitSignal(
                 True,
-                reason="trailing_stop",
+                reason="breakeven_stop",
                 sell_fraction=1.0,
                 pnl_pct=pnl,
                 close_position=True,
             )
+        peak = max(position.high_water_price_sol, position.entry_price_sol, current_price_sol)
+        if peak > 0:
+            drawdown_from_peak = ((current_price_sol - peak) / peak) * 100.0
+            if drawdown_from_peak <= -abs(config.trailing_stop_pct):
+                return PaperExitSignal(
+                    True,
+                    reason="trailing_stop",
+                    sell_fraction=1.0,
+                    pnl_pct=pnl,
+                    close_position=True,
+                )
+        if pnl >= config.take_profit_pct:
+            return PaperExitSignal(
+                True,
+                reason="take_profit",
+                sell_fraction=1.0,
+                pnl_pct=pnl,
+                close_position=True,
+            )
+        return PaperExitSignal(False, pnl_pct=pnl)
 
-    if (
-        not position.take_profit_taken
-        and pnl >= config.take_profit_pct
-        and 0 < config.take_profit_sell_fraction < 1
-    ):
-        return PaperExitSignal(
-            True,
-            reason="take_profit_partial",
-            sell_fraction=config.take_profit_sell_fraction,
-            pnl_pct=pnl,
-            close_position=False,
-        )
-
-    if position.take_profit_taken and pnl >= config.take_profit_pct:
-        return PaperExitSignal(
-            True,
-            reason="take_profit",
-            sell_fraction=1.0,
-            pnl_pct=pnl,
-            close_position=True,
-        )
-    if (
-        not position.take_profit_taken
-        and pnl >= config.take_profit_pct
-        and config.take_profit_sell_fraction >= 1
-    ):
+    # Pre-TP: only hard SL + first partial TP (no trail yet).
+    if pnl >= config.take_profit_pct:
+        if 0 < config.take_profit_sell_fraction < 1:
+            return PaperExitSignal(
+                True,
+                reason="take_profit_partial",
+                sell_fraction=config.take_profit_sell_fraction,
+                pnl_pct=pnl,
+                close_position=False,
+            )
         return PaperExitSignal(
             True,
             reason="take_profit",

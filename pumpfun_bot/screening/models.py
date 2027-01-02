@@ -19,6 +19,7 @@ class CandidateToken:
     usd_price: float = 0.0
     price_native_sol: float = 0.0
     liquidity_usd: float = 0.0
+    liquidity_sol: float = 0.0
     market_cap_usd: float = 0.0
     volume_1h_usd: float = 0.0
     volume_24h_usd: float = 0.0
@@ -37,6 +38,7 @@ class CandidateToken:
     pair_age_minutes: float = 0.0
     dex_id: str = ""
     pair_address: str = ""
+    quote_mint: str = ""
     source_window: str = "1h"
     score: float = 0.0
     score_breakdown: dict[str, float] = field(default_factory=dict)
@@ -85,6 +87,12 @@ class PaperPosition:
     realized_pnl_sol: float = 0.0
     last_price_sol: float = 0.0
     last_reason: str = ""
+    pair_address: str = ""
+    quote_mint: str = ""
+    liquidity_sol: float = 0.0
+    stop_price_sol: float = 0.0  # breakeven / trail floor after partial TP
+    fees_paid_sol: float = 0.0
+    bot_id: str = "trending-1"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -105,6 +113,7 @@ class PaperTradeFill:
     pnl_pct: float = 0.0
     remaining_open: bool = False
     score: float = 0.0
+    fees_sol: float = 0.0
     ts: str = field(default_factory=iso_now)
 
     def to_dict(self) -> dict[str, Any]:
@@ -121,8 +130,9 @@ class PaperSummary:
     win_rate_pct: float
     avg_pnl_pct: float
     total_pnl_sol: float
-    rejected_count: int
-    scanned_count: int
+    fees_paid_sol: float = 0.0
+    rejected_count: int = 0
+    scanned_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

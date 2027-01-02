@@ -15,6 +15,7 @@ from pumpfun_bot.screening.settings import (
     DEFAULT_PROTECTED_TICKERS,
     PaperExitConfig,
     ScoringConfig,
+    ScreeningFeeConfig,
     ScreeningFilterConfig,
 )
 
@@ -163,12 +164,18 @@ class ScreeningConfig:
 
     enabled: bool = False
     paper_only: bool = True
+    bot_id: str = "trending-1"
+    bot_name: str = "Trending Screener"
     window: str = "1h"
     scan_interval_seconds: float = 60.0
-    price_poll_seconds: float = 20.0
+    price_poll_seconds: float = 5.0
     summary_interval_seconds: float = 300.0
     position_size_sol: float = 0.05
     max_open_positions: int = 5
+    max_total_exposure_sol: float = 0.25
+    daily_loss_cap_sol: float = 0.10
+    kill_switch_env: str = "SCREENING_KILL_SWITCH"
+    kill_switch_file: str = "data/screening.kill"
     sqlite_path: str = "data/screening.paper.sqlite"
     jupiter_trending_url: str = "https://lite-api.jup.ag/tokens/v2/toptrending/{window}"
     dexscreener_tokens_url: str = "https://api.dexscreener.com/tokens/v1/solana/{mints}"
@@ -179,25 +186,35 @@ class ScreeningConfig:
     filters: ScreeningFilterConfig = field(default_factory=ScreeningFilterConfig)
     scoring: ScoringConfig = field(default_factory=ScoringConfig)
     exits: PaperExitConfig = field(default_factory=PaperExitConfig)
+    paper_fees: ScreeningFeeConfig = field(default_factory=ScreeningFeeConfig)
 
     def public_dict(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
             "paper_only": self.paper_only,
+            "bot_id": self.bot_id,
+            "bot_name": self.bot_name,
             "window": self.window,
             "scan_interval_seconds": self.scan_interval_seconds,
             "price_poll_seconds": self.price_poll_seconds,
             "summary_interval_seconds": self.summary_interval_seconds,
             "position_size_sol": self.position_size_sol,
             "max_open_positions": self.max_open_positions,
+            "max_total_exposure_sol": self.max_total_exposure_sol,
+            "daily_loss_cap_sol": self.daily_loss_cap_sol,
             "sqlite_path": self.sqlite_path,
             "filters": {
                 "min_liquidity_usd": self.filters.min_liquidity_usd,
-                "min_liquidity_mcap_pct": self.filters.min_liquidity_mcap_pct,
+                "min_volume_24h_usd": self.filters.min_volume_24h_usd,
+                "min_volume_liquidity_ratio_24h": self.filters.min_volume_liquidity_ratio_24h,
                 "max_volume_liquidity_ratio_24h": self.filters.max_volume_liquidity_ratio_24h,
                 "max_top10_holders_pct": self.filters.max_top10_holders_pct,
-                "max_dev_prior_launches": self.filters.max_dev_prior_launches,
+                "min_holders": self.filters.min_holders,
+                "min_organic_score": self.filters.min_organic_score,
+                "reject_paid_boosts": self.filters.reject_paid_boosts,
                 "min_pair_age_minutes": self.filters.min_pair_age_minutes,
+                "min_market_cap_usd": self.filters.min_market_cap_usd,
+                "max_market_cap_usd": self.filters.max_market_cap_usd,
             },
             "scoring": {
                 "min_score_to_enter": self.scoring.min_score_to_enter,
@@ -208,7 +225,13 @@ class ScreeningConfig:
                 "take_profit_sell_fraction": self.exits.take_profit_sell_fraction,
                 "stop_loss_pct": self.exits.stop_loss_pct,
                 "trailing_stop_pct": self.exits.trailing_stop_pct,
-                "max_hold_seconds": self.exits.max_hold_seconds,
+                "max_hold_hours": self.exits.max_hold_hours,
+                "hold_limit_seconds": self.exits.hold_limit_seconds,
+            },
+            "paper_fees": {
+                "amm_fee_bps": self.paper_fees.amm_fee_bps,
+                "platform_fee_bps": self.paper_fees.platform_fee_bps,
+                "extra_slippage_pct": self.paper_fees.extra_slippage_pct,
             },
         }
 
@@ -448,19 +471,18 @@ def _load_screening_config(screening_raw: dict[str, Any]) -> ScreeningConfig:
     filters_raw = screening_raw.get("filters") or {}
     scoring_raw = screening_raw.get("scoring") or {}
     exits_raw = screening_raw.get("exits") or {}
+    fees_raw = screening_raw.get("paper_fees") or screening_raw.get("fees") or {}
 
     enabled = _as_bool(screening_raw.get("enabled"), False)
     env_enabled = os.environ.get("SCREENING_ENABLED")
     if env_enabled is not None and env_enabled.strip() != "":
         enabled = _as_bool(env_enabled, False)
 
-    # Paper is the only supported mode for this module; force true unless tests inject.
     paper_only = _as_bool(screening_raw.get("paper_only"), True)
     env_paper = os.environ.get("SCREENING_PAPER_ONLY")
     if env_paper is not None and env_paper.strip() != "":
         paper_only = _as_bool(env_paper, True)
     if not paper_only:
-        # Refuse live wiring through screening config.
         paper_only = True
 
     protected_tickers = _as_str_list(filters_raw.get("protected_tickers"))
@@ -476,12 +498,18 @@ def _load_screening_config(screening_raw: dict[str, Any]) -> ScreeningConfig:
         or "1h"
     ).strip() or "1h"
 
+    require_sol = filters_raw.get("require_sol_price")
+    if require_sol is None:
+        require_sol = filters_raw.get("require_price_native", True)
+
     return ScreeningConfig(
         enabled=enabled,
         paper_only=paper_only,
+        bot_id=str(screening_raw.get("bot_id") or "trending-1"),
+        bot_name=str(screening_raw.get("bot_name") or "Trending Screener"),
         window=window,
         scan_interval_seconds=_as_float(screening_raw.get("scan_interval_seconds"), 60.0),
-        price_poll_seconds=_as_float(screening_raw.get("price_poll_seconds"), 20.0),
+        price_poll_seconds=_as_float(screening_raw.get("price_poll_seconds"), 5.0),
         summary_interval_seconds=_as_float(
             screening_raw.get("summary_interval_seconds"), 300.0
         ),
@@ -491,6 +519,16 @@ def _load_screening_config(screening_raw: dict[str, Any]) -> ScreeningConfig:
             0.05,
         ),
         max_open_positions=_as_int(screening_raw.get("max_open_positions"), 5),
+        max_total_exposure_sol=_as_float(
+            screening_raw.get("max_total_exposure_sol"), 0.25
+        ),
+        daily_loss_cap_sol=_as_float(screening_raw.get("daily_loss_cap_sol"), 0.10),
+        kill_switch_env=str(
+            screening_raw.get("kill_switch_env") or "SCREENING_KILL_SWITCH"
+        ),
+        kill_switch_file=str(
+            screening_raw.get("kill_switch_file") or "data/screening.kill"
+        ),
         sqlite_path=str(
             screening_raw.get("sqlite_path") or "data/screening.paper.sqlite"
         ),
@@ -511,25 +549,48 @@ def _load_screening_config(screening_raw: dict[str, Any]) -> ScreeningConfig:
             screening_raw.get("http_base_backoff_seconds"), 1.0
         ),
         filters=ScreeningFilterConfig(
-            min_liquidity_usd=_as_float(filters_raw.get("min_liquidity_usd"), 30_000.0),
+            min_liquidity_usd=_as_float(filters_raw.get("min_liquidity_usd"), 100_000.0),
+            min_volume_24h_usd=_as_float(filters_raw.get("min_volume_24h_usd"), 50_000.0),
+            min_volume_liquidity_ratio_24h=_as_float(
+                filters_raw.get("min_volume_liquidity_ratio_24h"), 0.5
+            ),
+            max_volume_liquidity_ratio_24h=_as_float(
+                filters_raw.get("max_volume_liquidity_ratio_24h"), 20.0
+            ),
             min_liquidity_mcap_pct=_as_float(
                 filters_raw.get("min_liquidity_mcap_pct"), 5.0
             ),
-            max_volume_liquidity_ratio_24h=_as_float(
-                filters_raw.get("max_volume_liquidity_ratio_24h"), 30.0
-            ),
             max_top10_holders_pct=_as_float(
-                filters_raw.get("max_top10_holders_pct"), 30.0
+                filters_raw.get("max_top10_holders_pct"), 35.0
             ),
+            min_holders=_as_int(filters_raw.get("min_holders"), 200),
+            min_organic_score=_as_float(filters_raw.get("min_organic_score"), 50.0),
+            reject_paid_boosts=_as_bool(filters_raw.get("reject_paid_boosts"), True),
             max_dev_prior_launches=_as_int(
                 filters_raw.get("max_dev_prior_launches"), 10
             ),
             min_pair_age_minutes=_as_float(
-                filters_raw.get("min_pair_age_minutes"), 30.0
+                filters_raw.get("min_pair_age_minutes"), 60.0
             ),
-            require_price_native=_as_bool(
-                filters_raw.get("require_price_native"), True
+            min_market_cap_usd=_as_float(
+                filters_raw.get("min_market_cap_usd"), 100_000.0
             ),
+            max_market_cap_usd=_as_float(
+                filters_raw.get("max_market_cap_usd"), 5_000_000.0
+            ),
+            min_price_change_1h_pct=_as_float(
+                filters_raw.get("min_price_change_1h_pct"), 0.0
+            ),
+            min_price_change_24h_pct=_as_float(
+                filters_raw.get("min_price_change_24h_pct"), 5.0
+            ),
+            max_price_change_1h_pct=_as_float(
+                filters_raw.get("max_price_change_1h_pct"), 80.0
+            ),
+            max_price_change_24h_pct=_as_float(
+                filters_raw.get("max_price_change_24h_pct"), 200.0
+            ),
+            require_sol_price=_as_bool(require_sol, True),
             reject_missing_dex_pair=_as_bool(
                 filters_raw.get("reject_missing_dex_pair"), True
             ),
@@ -566,18 +627,26 @@ def _load_screening_config(screening_raw: dict[str, Any]) -> ScreeningConfig:
                 scoring_raw.get("top_holders_soft_start_pct"), 15.0
             ),
             top_holders_soft_cap_pct=_as_float(
-                scoring_raw.get("top_holders_soft_cap_pct"), 30.0
+                scoring_raw.get("top_holders_soft_cap_pct"), 35.0
             ),
             min_score_to_enter=_as_float(scoring_raw.get("min_score_to_enter"), 45.0),
         ),
         exits=PaperExitConfig(
-            take_profit_pct=_as_float(exits_raw.get("take_profit_pct"), 50.0),
+            take_profit_pct=_as_float(exits_raw.get("take_profit_pct"), 25.0),
             take_profit_sell_fraction=_as_float(
                 exits_raw.get("take_profit_sell_fraction"), 0.5
             ),
-            stop_loss_pct=_as_float(exits_raw.get("stop_loss_pct"), 25.0),
-            trailing_stop_pct=_as_float(exits_raw.get("trailing_stop_pct"), 20.0),
-            max_hold_seconds=_as_float(exits_raw.get("max_hold_seconds"), 86_400.0),
+            stop_loss_pct=_as_float(exits_raw.get("stop_loss_pct"), 12.0),
+            trailing_stop_pct=_as_float(exits_raw.get("trailing_stop_pct"), 22.0),
+            max_hold_hours=_as_float(exits_raw.get("max_hold_hours"), 24.0),
+            max_hold_seconds=_as_float(exits_raw.get("max_hold_seconds"), 0.0),
             min_hold_seconds=_as_float(exits_raw.get("min_hold_seconds"), 30.0),
+        ),
+        paper_fees=ScreeningFeeConfig(
+            amm_fee_bps=_as_int(fees_raw.get("amm_fee_bps"), 25),
+            platform_fee_bps=_as_int(fees_raw.get("platform_fee_bps"), 50),
+            priority_fee_sol=_as_float(fees_raw.get("priority_fee_sol"), 0.00005),
+            network_fee_sol=_as_float(fees_raw.get("network_fee_sol"), 0.000005),
+            extra_slippage_pct=_as_float(fees_raw.get("extra_slippage_pct"), 1.0),
         ),
     )

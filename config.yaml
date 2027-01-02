@@ -91,32 +91,57 @@ logging:
   file: logs/bot.log
 
 # Opt-in PAPER screener (Jupiter trending + DexScreener). Never places live trades.
-# Run with: python -m pumpfun_bot --paper-screen
-# or:       python -m pumpfun_bot.screening
+# When enabled: true, co-runs beside launch_sniper with bot_id trending-1.
+# Standalone: python -m pumpfun_bot --paper-screen
 screening:
   enabled: false
   paper_only: true
+  bot_id: trending-1
+  bot_name: Trending Screener
   window: 1h
   scan_interval_seconds: 60
-  price_poll_seconds: 20
+  price_poll_seconds: 5
   summary_interval_seconds: 300
   position_size_sol: 0.05
   max_open_positions: 5
+  max_total_exposure_sol: 0.25
+  daily_loss_cap_sol: 0.10
+  kill_switch_env: SCREENING_KILL_SWITCH
+  kill_switch_file: data/screening.kill
+  # Persisted under ./data via docker-compose volume mount.
   sqlite_path: data/screening.paper.sqlite
   filters:
-    min_liquidity_usd: 30000
+    min_liquidity_usd: 100000
+    min_volume_24h_usd: 50000
+    min_volume_liquidity_ratio_24h: 0.5
+    max_volume_liquidity_ratio_24h: 20
     min_liquidity_mcap_pct: 5
-    max_volume_liquidity_ratio_24h: 30
-    max_top10_holders_pct: 30
+    max_top10_holders_pct: 35
+    min_holders: 200
+    min_organic_score: 50
+    reject_paid_boosts: true
     max_dev_prior_launches: 10
-    min_pair_age_minutes: 30
+    min_pair_age_minutes: 60
+    min_market_cap_usd: 100000
+    max_market_cap_usd: 5000000
+    min_price_change_1h_pct: 0
+    min_price_change_24h_pct: 5
+    max_price_change_1h_pct: 80
+    max_price_change_24h_pct: 200
+    require_sol_price: true
   scoring:
     min_score_to_enter: 45
     penalty_boosts: 20
   exits:
-    take_profit_pct: 50
+    take_profit_pct: 25
     take_profit_sell_fraction: 0.5
-    stop_loss_pct: 25
-    trailing_stop_pct: 20
-    max_hold_seconds: 86400
+    stop_loss_pct: 12
+    trailing_stop_pct: 22
+    max_hold_hours: 24
     min_hold_seconds: 30
+  paper_fees:
+    amm_fee_bps: 25
+    platform_fee_bps: 50
+    priority_fee_sol: 0.00005
+    network_fee_sol: 0.000005
+    extra_slippage_pct: 1

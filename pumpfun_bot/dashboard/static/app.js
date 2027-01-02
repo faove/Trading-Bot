@@ -83,6 +83,10 @@ function feedActionLabel(action) {
   switch (action) {
     case "buy":
       return { text: "COMPRA", className: "tag-buy" };
+    case "paper_buy":
+      return { text: "PAPER BUY", className: "tag-buy" };
+    case "paper_sell":
+      return { text: "PAPER SELL", className: "tag-buy" };
     case "buy_fail":
       return { text: "COMPRA FALLIDA", className: "tag-fail" };
     case "sell_fail":
