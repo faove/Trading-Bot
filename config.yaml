@@ -90,11 +90,12 @@ logging:
   level: INFO
   file: logs/bot.log
 
-# Opt-in PAPER screener (Jupiter trending + DexScreener). Never places live trades.
-# When enabled: true, co-runs beside launch_sniper with bot_id trending-1.
+# PAPER screener (Jupiter trending + DexScreener). Never places live trades.
+# Enabled by default: co-runs beside launch_sniper with bot_id trending-1.
 # Standalone: python -m pumpfun_bot --paper-screen
+# Set enabled: false (or SCREENING_ENABLED=false) to disable the sidecar.
 screening:
-  enabled: false
+  enabled: true
   paper_only: true
   bot_id: trending-1
   bot_name: Trending Screener

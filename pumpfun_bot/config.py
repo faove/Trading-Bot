@@ -160,9 +160,9 @@ class LoggingConfig:
 
 @dataclass
 class ScreeningConfig:
-    """Opt-in paper screener. Never places live trades from this module."""
+    """Paper screener (on by default). Never places live trades from this module."""
 
-    enabled: bool = False
+    enabled: bool = True
     paper_only: bool = True
     bot_id: str = "trending-1"
     bot_name: str = "Trending Screener"
@@ -473,10 +473,10 @@ def _load_screening_config(screening_raw: dict[str, Any]) -> ScreeningConfig:
     exits_raw = screening_raw.get("exits") or {}
     fees_raw = screening_raw.get("paper_fees") or screening_raw.get("fees") or {}
 
-    enabled = _as_bool(screening_raw.get("enabled"), False)
+    enabled = _as_bool(screening_raw.get("enabled"), True)
     env_enabled = os.environ.get("SCREENING_ENABLED")
     if env_enabled is not None and env_enabled.strip() != "":
-        enabled = _as_bool(env_enabled, False)
+        enabled = _as_bool(env_enabled, True)
 
     paper_only = _as_bool(screening_raw.get("paper_only"), True)
     env_paper = os.environ.get("SCREENING_PAPER_ONLY")

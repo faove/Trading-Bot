@@ -240,15 +240,18 @@ Las compras y ventas reales se construyen con la API local de PumpPortal (`/api/
 
 ## Paper screening (trending pump.fun, solo simulación)
 
-Módulo **opt-in** y **paper-only**: descubre tokens trending de pump.fun (Jupiter), confirma con DexScreener, aplica filtros de riesgo, puntúa y simula entradas/salidas. **No firma transacciones ni usa wallet.**
+Módulo **paper-only** (activado por defecto): descubre tokens trending de pump.fun (Jupiter), confirma con DexScreener, aplica filtros de riesgo, puntúa y simula entradas/salidas. **No firma transacciones ni usa wallet.**
 
-No cambia el bot de lanzamientos ni el modo live. Por defecto `screening.enabled: false`.
+No cambia el bot de lanzamientos ni el modo live. Por defecto `screening.enabled: true`, así que al ejecutar `python -m pumpfun_bot` corre como sidecar junto al launch sniper. Pon `screening.enabled: false` (o `SCREENING_ENABLED=false`) para desactivarlo.
 
 ### Cómo ejecutarlo
 
 ```bash
 source .venv/bin/activate
-# Un ciclo corto de humo (APIs públicas reales, sin trades reales):
+# Bot normal: launch sniper + paper screener (activado por defecto)
+python -m pumpfun_bot
+
+# Solo paper screener (sin sniper / dashboard por defecto del modo standalone):
 python -m pumpfun_bot --paper-screen --duration 90
 
 # O el entrypoint dedicado:
@@ -262,7 +265,7 @@ Variables opcionales en `.env` (nunca pongas secretos en el YAML):
 
 | Variable | Efecto |
 | --- | --- |
-| `SCREENING_ENABLED` | Marca el bloque como activo en config (sigue haciendo falta `--paper-screen`) |
+| `SCREENING_ENABLED` | Sobrescribe `screening.enabled` (`true` por defecto; `false` lo apaga) |
 | `SCREENING_WINDOW` | `1h` / `24h` / etc. |
 | `SCREENING_POSITION_SIZE_SOL` | Tamaño simulado por entrada |
 | `SCREENING_PAPER_ONLY` | Forzado a `true` por el cargador de config |

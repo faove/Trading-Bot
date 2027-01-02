@@ -348,28 +348,28 @@ def test_sqlite_wal_and_busy_timeout(tmp_path: Path):
     conn.close()
 
 
-def test_screening_config_defaults_paper_and_opt_in(tmp_path: Path, monkeypatch):
+def test_screening_config_defaults_paper_enabled(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCREENING_ENABLED", raising=False)
     monkeypatch.delenv("SCREENING_PAPER_ONLY", raising=False)
     path = tmp_path / "config.yaml"
     path.write_text("dry_run: true\n", encoding="utf-8")
     cfg = load_config(path, env_file=None)
-    assert cfg.screening.enabled is False
+    assert cfg.screening.enabled is True
     assert cfg.screening.paper_only is True
     assert cfg.screening.bot_id == "trending-1"
     assert cfg.screening.price_poll_seconds == 5.0
 
-    monkeypatch.setenv("SCREENING_ENABLED", "true")
+    monkeypatch.setenv("SCREENING_ENABLED", "false")
     monkeypatch.setenv("SCREENING_PAPER_ONLY", "false")
     cfg = load_config(path, env_file=None)
-    assert cfg.screening.enabled is True
+    assert cfg.screening.enabled is False
     # Live screening is refused by the loader.
     assert cfg.screening.paper_only is True
 
 
-def test_repo_config_keeps_screening_opt_in_paper():
+def test_repo_config_keeps_screening_enabled_paper():
     cfg = load_config(Path("config.yaml"), env_file=None)
-    assert cfg.screening.enabled is False
+    assert cfg.screening.enabled is True
     assert cfg.screening.paper_only is True
     assert cfg.dry_run is True
     assert cfg.screening.filters.min_liquidity_usd == 100_000
